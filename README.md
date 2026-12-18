@@ -126,7 +126,7 @@ node -v && npm -v
 
 ### Step 3 — Clone the Repository
 ```bash
-git clone https://github.com/atyrolabs/alpm.git
+git clone https://github.com/Tajinder002/Vps-Panel-.git
 cd alpm
 ```
 
