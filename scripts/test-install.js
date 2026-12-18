@@ -31,10 +31,14 @@ async function test() {
     copyFileSync("scripts/setup-env.js",path.join(dir,"scripts/setup-env.js"));
     writeFileSync(path.join(dir,".env.example"),readFileSync(".env.example","utf8").replace("PORT=3000","PORT=8181"));
     const setup=(m)=>execFileSync(process.execPath,["scripts/setup-env.js","--mode",m],{cwd:dir});
-    setup(mode);
+    const example = path.join(dir,".env.example");
+    writeFileSync(example,readFileSync(example,"utf8").replace("SETUP_MODE=ask","SETUP_MODE="+mode));
+    execFileSync(process.execPath,["scripts/setup-env.js"],{cwd:dir});
     const data = readFileSync(path.join(dir,".env"),"utf8");
     const env = require("dotenv").parse(data);
     assert.deepEqual([env.HOST,env.PORT,env.TRUST_PROXY,env.COOKIE_SECURE],[host,"8181",trust,secure]);
+    assert.equal(env.SETUP_MODE,undefined);
+    for (const key of ["SESSION_SECRET","ENCRYPTION_KEY"]) assert.match(env[key],/^[0-9a-f]{64}$/);
     assert.notEqual(env.SESSION_SECRET,env.ENCRYPTION_KEY);
     setup("local");
     assert.equal(readFileSync(path.join(dir,".env"),"utf8"),data);

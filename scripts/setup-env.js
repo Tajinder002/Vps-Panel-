@@ -39,6 +39,9 @@ async function setup() {
   const defaults = require("dotenv").parse(text);
   const defaultPort = defaults.PORT || "3000";
   let {mode,port,domain} = values;
+  if (defaults.SETUP_MODE && defaults.SETUP_MODE !== "ask") mode ??= defaults.SETUP_MODE;
+  // This preference is only used to generate a new configuration.
+  text = text.replace(/^SETUP_MODE=.*\r?\n/m, "");
   if (!mode && process.stdin.isTTY) {
     const rl = readline.createInterface({input:process.stdin,output:process.stdout});
     const answers = rl[Symbol.asyncIterator]();

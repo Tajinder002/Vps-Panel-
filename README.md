@@ -128,7 +128,9 @@ npm run setup
 npm start
 ```
 
-Setup asks for an installation type and panel port. Press Enter for **localhost** and port **3000**. The setup command reads the default port from the original template. The selected mode sets the host, cookie and proxy values. Both secrets are generated independently. The table describes wizard output. The original template uses direct IP settings and placeholder secrets. No manual editing is needed for a fresh installation.
+Run `npm run setup` directly without copying the template. It creates `.env` and generates both keys. Press Enter for localhost on port 3000.
+
+To skip the menu, change `SETUP_MODE=ask` near the top of `.env.example` to `direct`, `proxy` or `local`. Change `PORT=3000` there if needed. The wizard sets the three connection values below automatically. Command-line options take priority over template defaults.
 
 | Setting | 1. Direct VPS IP | 2. HTTPS reverse proxy on same host | 3. Localhost |
 |---|---|---|---|
