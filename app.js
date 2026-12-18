@@ -3558,6 +3558,11 @@ const serverOsProbeCache = new Map(); // serverId -> ts
 const normal = require("./normal")({app,server,db,admin:requireAdmin,owned:ownedServer,audit,
   online:markNodeOnline,offline:markNodeOffline,expiry:computeServerExpiry,
   session:sessionMiddleware,origin:isAllowedSameOrigin,notify:notifyVpsChanged});
+require("./discord").install({
+  app,db,admin:requireAdmin,auth:requireAuth,pageAdmin:requirePageAdmin,audit,progress:normal.progress,active:normal.active,
+  actions:{action:panelAction,suspend:panelSuspend,unsuspend:panelUnsuspend,renew:panelRenew},
+  token:()=>getDiscordConfig().botToken,getNode,pve,ensure:ensureServerPveNode,endpoint:serverEndpoint
+});
 app.get("/api/dashboard", requireAuth, async (req, res, next) => {
   try {
     const rows = req.user.role === "admin"
@@ -3914,7 +3919,7 @@ app.get("/api/servers/:id/rrd", requireAuth, async (req, res, next) => {
     res.json({ rrd: [] });
   }
 });
-app.post("/api/servers/:id/action", requireAuth, async (req, res, next) => {
+async function panelAction(req, res, next, delegatedServer = null) {
   try {
     const s = ownedServer(req, Number(req.params.id));
     if (req.user.role !== "admin" && s.is_suspended) {
@@ -3937,15 +3942,16 @@ app.post("/api/servers/:id/action", requireAuth, async (req, res, next) => {
     notifyVpsChanged(s.id, action);
     res.json({ ok: true, task });
   } catch (e) { next(e); }
-});
+}
+app.post("/api/servers/:id/action", requireAuth, (req,res,next) => panelAction(req,res,next));
 
 // One-click Suspend VPS (Admin only or API Key with vps:write/*)
-app.post("/api/servers/:id/suspend", requireAuth, async (req, res, next) => {
+async function panelSuspend(req, res, next, delegatedServer = null) {
   try {
-    if (req.user.role !== "admin") {
+    if (!delegatedServer && req.user.role !== "admin") {
       return res.status(403).json({ error: "Administrator permission required to suspend virtual servers." });
     }
-    const s = ownedServer(req, Number(req.params.id));
+    const s = delegatedServer || ownedServer(req, Number(req.params.id));
     const reason = (typeof req.body.reason === "string" && req.body.reason.trim()) ? req.body.reason.trim() : "Administrative suspension";
 
     // Power off the VM if running so it stops consuming CPU/RAM resources
@@ -3985,15 +3991,16 @@ app.post("/api/servers/:id/suspend", requireAuth, async (req, res, next) => {
       message: `VPS "${s.name}" (VMID ${s.vmid}) suspended successfully.${poweredDown ? " Virtual machine powered off." : ""}`
     });
   } catch (e) { next(e); }
-});
+}
+app.post("/api/servers/:id/suspend", requireAuth, (req,res,next) => panelSuspend(req,res,next));
 
 // One-click Unsuspend VPS (Admin only or API Key with vps:write/*)
-app.post("/api/servers/:id/unsuspend", requireAuth, async (req, res, next) => {
+async function panelUnsuspend(req, res, next, delegatedServer = null) {
   try {
-    if (req.user.role !== "admin") {
+    if (!delegatedServer && req.user.role !== "admin") {
       return res.status(403).json({ error: "Administrator permission required to unsuspend virtual servers." });
     }
-    const s = ownedServer(req, Number(req.params.id));
+    const s = delegatedServer || ownedServer(req, Number(req.params.id));
 
     db.prepare(`
       UPDATE servers
@@ -4017,7 +4024,8 @@ app.post("/api/servers/:id/unsuspend", requireAuth, async (req, res, next) => {
       message: `VPS "${s.name}" (VMID ${s.vmid}) unsuspended successfully. User access restored.`
     });
   } catch (e) { next(e); }
-});
+}
+app.post("/api/servers/:id/unsuspend", requireAuth, (req,res,next) => panelUnsuspend(req,res,next));
 
 // One-click Toggle Suspend
 app.post("/api/servers/:id/toggle-suspend", requireAuth, async (req, res, next) => {
@@ -4085,12 +4093,12 @@ app.post("/api/servers/:id/toggle-suspend", requireAuth, async (req, res, next) 
 
 // One-click / Granular Renew VPS Endpoint: POST /api/servers/:id/renew
 // Extends duration, recalculates expires_at, and automatically unsuspends if suspended
-app.post("/api/servers/:id/renew", requireAuth, async (req, res, next) => {
+async function panelRenew(req, res, next, delegatedServer = null) {
   try {
-    if (req.user.role !== "admin") {
+    if (!delegatedServer && req.user.role !== "admin") {
       return res.status(403).json({ error: "Administrator permission required to renew virtual servers." });
     }
-    const s = ownedServer(req, Number(req.params.id));
+    const s = delegatedServer || ownedServer(req, Number(req.params.id));
     const now = Date.now();
     let newExpiresAt = null;
     let daysAdded = 0;
@@ -4191,7 +4199,8 @@ app.post("/api/servers/:id/renew", requireAuth, async (req, res, next) => {
       days_added: daysAdded
     });
   } catch (e) { next(e); }
-});
+}
+app.post("/api/servers/:id/renew", requireAuth, (req,res,next) => panelRenew(req,res,next));
 
 app.get("/api/servers/:id/clone/options", requireAuth, requireAdmin, async (req, res, next) => {
   try {

@@ -85,6 +85,9 @@ module.exports = function ({
     WHEN EXISTS(SELECT 1 FROM normal_operations WHERE result IS NULL
       AND operation='create' AND json_extract(payload,'$.user')=OLD.id)
     BEGIN SELECT RAISE(ABORT,'VPS creation in progress for this user'); END`);
+  const stages = new Map();
+  const progress = new (require("node:events").EventEmitter)();
+  const labels = {image:"Checking image",init:"Creating container",configure:"Applying limits and network",start:"Starting container",credentials:"Configuring login"};
   const pending = id => get("SELECT key,operation,vmid,started FROM normal_operations WHERE node=? AND result IS NULL", id);
   function dispatch(r,s,n,operation,data,payload) {
     const w = peers.get(n.id);
@@ -95,6 +98,8 @@ module.exports = function ({
     run("INSERT INTO normal_operations VALUES(?,?,?,?,?,?,?,NULL)",
       key,n.id,r.user.id,operation,data.vmid,JSON.stringify(payload),Date.now());
     send(w,{key,op:operation,data,tracked:true});
+    if(operation==="create" && typeof r.body.discordReview==="string")
+      progress.emit("begin",r.body.discordReview,r.user.id,key);
     s.status(202).json({job:key});
   }
   const finish = db.transaction((nodeId,m) => {
@@ -131,7 +136,7 @@ module.exports = function ({
   app.get("/api/normal/jobs/:key", wrap((r,s)=>{
     const job = get("SELECT actor,started,result FROM normal_operations WHERE key=?",r.params.key);
     check(job && (job.actor === r.user.id || r.user.role === "admin"),"Unknown operation",404);
-    s.json(job.result ? JSON.parse(job.result) : {pending:true,started:job.started});
+    s.json(job.result ? JSON.parse(job.result) : {pending:true,started:job.started,stage:stages.get(r.params.key)});
   }));
   function call(id, op, data = {}) {
     const w = peers.get(id);
@@ -223,9 +228,21 @@ module.exports = function ({
               }
               return;
             }
+            if (m.progress) {
+              if (pending(id)?.key===m.progress && Object.hasOwn(labels,m.stage)) {
+                stages.set(m.progress,labels[m.stage]);
+                progress.emit("stage",m.progress,labels[m.stage]);
+              }
+              return;
+            }
             if (m.key) {
               if (w.jobs.has(m.key)) return w.jobs.get(m.key)(m);
+              const wasPending=pending(id)?.key===m.key;
               const result = finish(id,m);
+              if(wasPending) {
+                stages.delete(m.key);
+                progress.emit("end",m.key,result?.id);
+              }
               send(w,{ack:m.key});
               if (result) notify(result.id,result.op);
               return;
@@ -770,7 +787,7 @@ module.exports = function ({
     }),
   );
   return {
-    active,
+    progress,active,
     async request(n, method, path) {
       const a = active(n.id);
       check(a, "Normal Node offline", 409);

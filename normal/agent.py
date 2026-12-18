@@ -257,17 +257,19 @@ def image_source(alias):
     return alias
 
 
-def operation(op, d):
+def operation(op, d, progress=lambda stage: None):
     n = instance(d["vmid"])
     if op != "create":
         managed(n)
     if op in ("create", "reinstall"):
         if d["image"] not in images:
             raise ValueError("Image unavailable")
+        progress("image")
         source = image_source(d["image"])
         snapshot = None
         running = False
         if op == "create":
+            progress("init")
             lxc("init", source, n, timeout=900)
         else:
             running = read("list", n)[0]["status"] == "Running"
@@ -279,8 +281,11 @@ def operation(op, d):
                 if running:
                     lxc("stop", n, "--timeout=30")
                 lxc("rebuild", source, n, timeout=900)
+            progress("configure")
             configure(n, d)
+            progress("start")
             lxc("start", n)
+            progress("credentials")
             for i in range(15):
                 try:
                     lxc(
@@ -382,7 +387,14 @@ async def job(ws, m):
                 else:
                     reply["result"] = await asyncio.to_thread(image_operation, d)
             else:
-                reply["result"] = await asyncio.to_thread(operation, m["op"], d)
+                loop = asyncio.get_running_loop()
+
+                def progress(stage):
+                    if m.get("tracked") and m["op"] == "create":
+                        packet = json.dumps(dict(progress=m["key"], stage=stage))
+                        asyncio.run_coroutine_threadsafe(ws.send(packet), loop)
+
+                reply["result"] = await asyncio.to_thread(operation, m["op"], d, progress)
     except Exception as e:
         reply["error"] = str(e)[:350]
     if m.get("tracked"):
