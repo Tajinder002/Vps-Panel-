@@ -4,20 +4,15 @@ One ALPM server manages Proxmox VE and multiple Linux hosts. A Normal Node runs 
 
 ## Install the panel
 
-Use a Linux server with Node.js 22 or 24, npm, Python 3, a C++ build toolchain for SQLite, OpenSSL and a trusted HTTPS address. On a fresh installation run these commands from the extracted alpm-main directory. Keep setup private until you have created the first administrator.
+Use a Linux server with Node.js 22 or 24, npm, Python 3, a C++ build toolchain for SQLite and a trusted HTTPS address. On a fresh installation run these commands from the updated project directory. Keep setup private until you have created the first administrator.
 
 ```bash
 npm ci
-umask 077
-if [ ! -e .env ]; then
-  sed -e "s/^SESSION_SECRET=.*/SESSION_SECRET=$(openssl rand -hex 32)/" \
-      -e "s/^ENCRYPTION_KEY=.*/ENCRYPTION_KEY=$(openssl rand -hex 32)/" \
-      -e 's/^HOST=.*/HOST=127.0.0.1/' .env.example > .env
-fi
+npm run setup
 npm start
 ```
 
-The example binds to localhost on port 3000. In production use a trusted HTTPS reverse proxy on the same machine. Forward the original Host, X-Forwarded-Proto, Authorization and WebSocket Upgrade headers. Set TRUST_PROXY=1 for one trusted proxy and COOKIE_SECURE=true with HTTPS. Allow upgrades for /ws/normal-agent, /ws/normal/, /socket.io/ and the original Proxmox console paths. Set the proxy read timeout above 360 seconds for image downloads. Run one panel process. Agent connections, console sessions and recent metrics are held in that process.
+Choose **2. HTTPS reverse proxy on this host** for public Normal Node enrollment. Accept port 3000 or enter a custom port. The wizard sets HOST=127.0.0.1, TRUST_PROXY=1 and COOKIE_SECURE=true. See [all three setup modes](README.md#first-run). Configure your HTTPS proxy separately. Forward the original Host, X-Forwarded-Proto, Authorization and WebSocket Upgrade headers. Allow upgrades for /ws/normal-agent, /ws/normal/, /socket.io/ and the original Proxmox console paths. Set the proxy read timeout above 360 seconds for image downloads. Run one panel process. Agent connections, console sessions and recent metrics are held in that process.
 
 **Existing installation** — Stop the panel and back up the whole directory including .env, the SQLite data directory, uploads and setup lock. Install the new application files and run npm ci. Keep the original DB_PATH, data, SESSION_SECRET and ENCRYPTION_KEY. Startup adds columns to nodes, servers and vm_templates plus a normal_keys table and index. Existing nodes default to pve. For rollback stop the panel and restore your backup together with the previous code. Do not overwrite your existing .env.
 
@@ -33,11 +28,23 @@ The example binds to localhost on port 3000. In production use a trusted HTTPS r
 ## Host requirements and limits
 
 - Target Ubuntu 22.04/24.04 or Debian 12/13 with systemd, apt, curl, cgroup v2, a compatible Linux kernel and permission to run LXD. Prefer Ubuntu 24.04 for the first trial. Other providers may restrict snapd, bridges, quotas, kernel modules or cgroups.
-- The installer installs Python dependencies and, where needed, the LXD 5.21 snap. For an empty host it creates a Btrfs loop pool using about half the available space on /var, capped at 30 GiB, and an IPv4 NAT bridge. Existing compatible devices are reused. To intentionally replace an active agent, use a fresh command and replace `| bash` with `| ALPM_REENROLL=1 bash`. Protected monitoring agents are never overwritten. Run `bash normal/test_install.sh` for simulated installer tests. Existing LXD needs a quota-capable pool, a default profile with root and eth0 devices, and the standard local remote. Use a dedicated host with no privileged profile devices. The default pool determines usable capacity. Nonzero swap needs host swap and cgroup support. CPU allocation is in whole cores.
+- The installer installs Python dependencies and, where needed, the LXD 5.21 snap. For a new Btrfs loop pool the installer uses 80% of free space on /var, rounded down to whole GiB, reserving at least 5 GiB. Set ALPM_POOL_PERCENT in the generated command to an integer from 1 to 90. Existing pools remain unchanged.
 - The agent makes outbound WSS connections. No public host IPv4 or inbound management port is required. IPv6-only hosts need a reachable panel, package mirrors, snap store and image remotes over IPv6 or a working translation service. Port forwards use LXD TCP/UDP proxy devices listening on all host interfaces of the selected family and targeting container loopback. They do not bypass a provider firewall or upstream NAT. No public relay is included.
-- Images come from the host's ubuntu: and images: remotes for the local architecture. The list refreshes every 30 minutes. Distribution and version availability varies. Provider-specific or custom image aliases are not guaranteed.
+- Images come from the host's ubuntu: and images: remotes for the local architecture. The agent refreshes every five minutes or every minute after an empty scan. The deployment form checks the latest node reports every 15 seconds and after node or resource changes. Only compatible catalog entries from eligible nodes appear. These can require downloading. Template-only mode skips capacity checks and disables creation. Distribution and version availability varies. Provider-specific or custom image aliases are not guaranteed.
 - The panel keeps 720 recent samples per container in memory, approximately one hour at the normal five-second interval. Restarting the panel clears graph history. Host and guest terminals use an 80 × 24 PTY. Only containers created by this integration are managed. No import of arbitrary LXD containers or cross-host migrations.
-- If connectivity drops during a create, delete or reinstall, inspect the host with `lxc list` and reconcile before retrying. An interrupted operation can finish after the panel disconnects. Removing a panel node does not uninstall the host service. To stop it run `systemctl disable --now alpm-node` on that host.
+- After a disconnect, check the operation and host before retrying. A panel or network outage does not cancel an agent job. Other actions such as deletion still require manual verification if interrupted. Removing a panel node does not uninstall the host service. To stop it run `systemctl disable --now alpm-node` on that host.
+
+## Upgrading existing Normal Nodes
+
+Back up the panel and database, wait for operations to finish and update the panel first. On each host use **Nodes → View Details → New installation command** and run the generated command on that same host. It includes ALPM_REENROLL=1 and rotates the agent key. Old agents must be updated before deployment, limit edits or reinstall. Verify LXD storage and host disk separately in View Details.
+
+If a previous installation created a 30 GiB pool, changing panel limits cannot grow it. Check the default profile with `lxc profile show default`, then inspect the named pool with `lxc storage show NAME` and `lxc storage info NAME`. Check available space on its backing filesystem, including room for host growth and snapshots. After backup, only for an LXD-managed loop pool, use [LXD's pool growth procedure](https://canonical.com/lxd/docs/v5.21/howto/storage_pools/#resize-a-storage-pool). Do not shrink a pool. Wait for updated stats before deploying.
+
+## Operations
+
+Create and reinstall now return HTTP 202 with a job key. Poll GET /api/normal/jobs/KEY as the initiating user or an admin. A pending response contains pending=true and started in epoch milliseconds. The final response contains ok=true and server id, or error. Saving a template remains synchronous. The panel serializes tracked jobs on each node. Agent completion files are acknowledged after the database transaction commits. Check the agent journal and LXD state after a host crash, especially if a result reports interrupted work. Never retry an unknown operation blindly.
+
+Reinstall requires a successful snapshot before stopping or rebuilding. Recovery attempts to restore the snapshot and prior power state after failure. Failed attempts retain snapshots. A snapshot is not a separate backup. Verify backups before reinstalling.
 
 ## REST additions
 
@@ -64,3 +71,17 @@ Dashboard, status, config, rrd, power, suspend, unsuspend and renew use existing
 ## Verification
 
 Run `npm test` with Node.js and `python3 normal/test_agent.py` with psutil, websockets and PyYAML. Tests use temporary SQLite databases, simulated agents and mocked LXD calls. They do not install LXD. Before production, verify a disposable guest on each host including quotas, isolation, restarts, console, port reachability, reinstall and deletion. Live LXD and Proxmox hosts were unavailable during development.
+
+## Host reboot behavior
+
+Update both the panel and each Normal Node agent before testing. In Create VPS or Edit VPS Specs, choose **After host reboot**. **Restore previous power state** (API field `startup: "restore"`, default) lets LXD restore its last known state. **Keep stopped** (`startup: "off"`) requires manual start. The panel reconciles existing assigned containers on agent reports. Suspended instances get automatic startup disabled while suspended. Unassigned instances are ignored. Avoid setting boot.autostart in inherited profiles because this overrides LXD's default behavior.
+
+Changing the policy does not start a container that is currently offline. Start it once if it should be running. For a test, use a nonproduction host with one running container, one manually stopped and one suspended. After a clean host restart only the first should run. Check the agent journal if configuration updates fail.
+
+## OS images and maintenance
+
+Under Admin → Nodes → View Details, open OS images to search the agent's catalog, refresh its remotes, download a compatible image and see local storage use. Creation and reinstall prefer the local copy when its fingerprint matches the remote alias. Catalog discovery still requires access to the remotes. The manager only offers removal for unused private images with a single panel cache alias. It checks container references again before removing a copy. Never use the reserved alpm-cache- prefix for manual image aliases.
+
+Start maintenance pauses new Normal Node deployments, including automatic placement. It does not interrupt existing jobs or power down containers. Existing VPS management and image preparation remain available. Choose End maintenance to resume placement. Maintenance persists in the panel database.
+
+Admin API endpoints on /api/admin/nodes/:id include POST /maintenance with a boolean maintenance field and POST /images with action list, refresh, download or remove. Download accepts image from the catalog. Remove requires the full fingerprint. List returns local, remote and cached arrays. The other image actions return a job key and use the existing polling endpoint.

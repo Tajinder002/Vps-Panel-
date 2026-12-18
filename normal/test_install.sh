@@ -10,7 +10,7 @@ apt-get(){ cat >/dev/null; }
 timeout(){ :; }
 lxd(){ :; }
 snap(){ :; }
-df(){ printf 'Avail\n120G\n'; }
+df(){ printf 'Avail\n128849018880\n'; }
 curl(){ printf 'def sample(): return {}\n' > "${@: -1}"; }
 systemctl(){
   case "$1" in
@@ -41,8 +41,11 @@ run_case(){
 echo 'devices: {}' > "$sandbox/profile"
 run_case
 grep -q 'Node paired' "$sandbox/output"
-grep -q 'storage create alpm btrfs size=30GiB' "$sandbox/actions"
+grep -q 'storage create alpm btrfs size=96GiB' "$sandbox/actions"
 grep -q 'network create lxdbr0' "$sandbox/actions"
+ALPM_POOL_PERCENT=70 run_case
+grep -q 'size=84GiB' "$sandbox/actions"
+if ALPM_POOL_PERCENT=100 run_case; then exit 1; fi
 POOLS=existing
 BRIDGE=lxdbr0
 run_case

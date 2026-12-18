@@ -1,8 +1,8 @@
-require("dotenv").config();
+require("dotenv").config({quiet:true});
 
 const express = require("express");
 const session = require("express-session");
-const SQLiteStoreFactory = require("connect-sqlite3")(session);
+const SessionStore = require("./scripts/session-store");
 const Database = require("better-sqlite3");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
@@ -18,7 +18,7 @@ if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
   try { net.setDefaultAutoSelectFamilyAttemptTimeout(800); } catch {}
 }
 const helmet = require("helmet");
-const rateLimit = require("express-rate-limit");
+const { rateLimit } = require("express-rate-limit");
 const path = require("path");
 const fs = require("fs");
 const { Server } = require("socket.io");
@@ -1059,6 +1059,7 @@ app.use(helmet({
 }));
 app.use(express.json({ limit: "15mb" }));
 app.use(express.urlencoded({ extended: false, limit: "15mb" }));
+app.use((req,res,next) => { req.body ??= {}; next(); });
 app.use("/uploads", express.static(UPLOADS_DIR, {
   dotfiles: "deny",
   index: false,
@@ -1088,16 +1089,16 @@ app.use("/assets", express.static(path.join(__dirname, "public", "assets"), {
     res.setHeader("Cache-Control", "no-cache, must-revalidate");
   }
 }));
-app.use("/xterm/css", express.static(path.join(__dirname, "node_modules", "xterm", "css"), xtermStaticOptions));
-app.use("/xterm/lib", express.static(path.join(__dirname, "node_modules", "xterm", "lib"), xtermStaticOptions));
-app.use("/xterm-addon-fit/lib", express.static(path.join(__dirname, "node_modules", "xterm-addon-fit", "lib"), xtermStaticOptions));
+app.use("/xterm/css", express.static(path.join(__dirname, "node_modules", "@xterm", "xterm", "css"), xtermStaticOptions));
+app.use("/xterm/lib", express.static(path.join(__dirname, "node_modules", "@xterm", "xterm", "lib"), xtermStaticOptions));
+app.use("/xterm-addon-fit/lib", express.static(path.join(__dirname, "node_modules", "@xterm", "addon-fit", "lib"), xtermStaticOptions));
 app.use("/novnc/core", express.static(path.join(__dirname, "node_modules", "@novnc", "novnc", "core"), xtermStaticOptions));
 app.use("/novnc/vendor", express.static(path.join(__dirname, "node_modules", "@novnc", "novnc", "vendor"), xtermStaticOptions));
 
 const sessionMiddleware = session({
   name: "atyro.sid",
   secret: SESSION_SECRET,
-  store: new SQLiteStoreFactory({ db: "sessions.sqlite", dir: path.dirname(DB_PATH), table: "sessions" }),
+  store: new SessionStore(path.join(path.dirname(DB_PATH), "sessions.sqlite")),
   resave: false,
   saveUninitialized: false,
   rolling: true,
@@ -10596,7 +10597,7 @@ app.get("/admin/settings", requirePageAdmin, (req, res) => {
   return renderEjsView(req, res, "admin/settings", { pageId: "settings", portalMode: "admin", activeTab: "settings", user: req.pageUser });
 });
 
-app.get("*", (req, res) => {
+app.get("/{*path}", (req, res) => {
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ error: "API endpoint not found." });
   }

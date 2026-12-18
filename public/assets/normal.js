@@ -13,6 +13,26 @@ const Normal = (() => {
     `<button class="btn primary" type="submit">${label}</button>`;
   const post = (url, b, method = "POST") =>
     api(url, { method, body: JSON.stringify(b) });
+  async function tracked(url, body, button) {
+    const response = await post(url, body);
+    if (!response.job) return response;
+    const path = "/normal/jobs/" + response.job;
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      let result;
+      try {
+        result = await api(path);
+      } catch {
+        throw new Error("Connection interrupted. Check operation status before retrying at /api" + path);
+      }
+      if (result.error) throw new Error(result.error);
+      if (!result.pending) return result;
+      button.textContent = "Running · " + Math.max(0, Math.floor((Date.now()-result.started)/1000)) + "s";
+    }
+  }
+  const startup = (mode) => choice("startup", "After host reboot",
+    opt("restore", "Restore previous power state", mode !== "off") +
+    opt("off", "Keep stopped", mode === "off"));
   const renew = (checked) =>
     `<label style="display:block;margin:12px 0"><input style="width:auto" type="checkbox" name="autoRenew" ${checked ? "checked" : ""}> Auto-renew for the same duration without charging</label>`;
   const pwd = () =>
@@ -67,13 +87,13 @@ const Normal = (() => {
     $("#pveAdd").onclick = pveNodeModal;
     $("#normalAdd").onclick = () => edit();
   }
-  function command(result) {
+  function command(result, reenroll = false) {
     const url = location.origin;
-    const cmd = `curl -fsS '${url}/normal/install' | bash -s -- '${url}' '${result.secret}'`;
+    const cmd = `curl -fsS '${url}/normal/install' | ${reenroll ? 'ALPM_REENROLL=1 ' : ''}ALPM_POOL_PERCENT=80 bash -s -- '${url}' '${result.secret}'`;
     showModal(
       heading("Connect Normal Node") +
         (location.protocol === "https:"
-          ? `<p>Run once as root on your Linux host within 30 minutes. This installs a root service and gives panel admins a host terminal. Keep this command private.</p><textarea readonly style="width:100%;height:120px">${esc(cmd)}</textarea><button class="btn primary" data-copy="${esc(cmd)}">Copy command</button>`
+          ? `<p>New pools use 80% of free space on /var, leaving at least 5 GiB. Adjust ALPM_POOL_PERCENT from 1 to 90 if needed. Existing pools stay unchanged. Run once as root on your Linux host within 30 minutes. This installs a root service and gives panel admins a host terminal. Keep this command private.</p><textarea readonly style="width:100%;height:120px">${esc(cmd)}</textarea><button class="btn primary" data-copy="${esc(cmd)}">Copy command</button>`
           : "<p>Open the panel over HTTPS, then generate a new command from node details.</p>") +
         ` <a class="btn ghost" href="/admin/nodes/${result.id}">View node</a>`,
     );
@@ -96,14 +116,98 @@ const Normal = (() => {
       if (!n) command(result);
     });
   }
+  function imageManager(box, nodeId) {
+    box.innerHTML = `<div class="page-head"><h3>OS image manager</h3>
+      ${btn("Refresh catalog","refreshImages")}</div>
+      <p class="muted">Download an image to this host before deployment. Only unused private copies downloaded here can be removed.</p>
+      <div class="form-grid"><div class="field"><label>Search images</label><input id="filterImages" placeholder="Debian, Ubuntu…"></div>
+      ${choice("remoteOS","Available on this node","")}</div>
+      ${btn("Download","downloadImage")} <span role="status" id="cacheStatus"></span>
+      <h4>Local images</h4><div id="localImages"></div>`;
+    const select = box.querySelector("select");
+    const filter = box.querySelector("#filterImages");
+    const list = box.querySelector("#localImages");
+    const download = box.querySelector("#downloadImage");
+    const status = box.querySelector("#cacheStatus");
+    let catalog, running = false;
+    function display() {
+      const current = select.value;
+      const names = catalog.remote.filter(x=>x.toLowerCase().includes(filter.value.trim().toLowerCase()));
+      select.innerHTML = opt("",names.length?"Choose an image":"No matching images") +
+        names.map(x=>opt(x,x+(catalog.cached.includes(x)?" · cached":""),x===current)).join("");
+      select.onchange();
+    }
+    select.onchange = () => {
+      download.disabled = running || !select.value || catalog.cached.includes(select.value);
+    };
+    filter.oninput = () => { if (catalog) display(); };
+    async function run(action, extra={}) {
+      if (running) return;
+      running = true;
+      box.querySelectorAll("button,input,select").forEach(x=>x.disabled=true);
+      status.textContent = action==="download" ? "Downloading to the host…" : "Checking images…";
+      try {
+        const url="/admin/nodes/"+nodeId+"/images";
+        if(action!=="list") await tracked(url,{action,...extra},download);
+        catalog=await post(url,{action:"list"});
+        if (!box.isConnected) return;
+        display();
+        list.innerHTML = catalog.local.map((x,i)=>`<div class="actions">
+          <b>${esc(x.label)}</b> <code>${esc(x.fingerprint.slice(0,12))}</code>
+          ${formatBytes(x.size)} ${x.inUse?"In use":x.removable?btn("Remove","removeImage"+i):"Protected"}</div>`).join("") || "<p>No local container images.</p>";
+        catalog.local.forEach((x,i)=>{
+          if (x.removable) box.querySelector("#removeImage"+i).onclick=()=>{
+            if (confirm("Remove this local image copy? "+x.label))
+              run("remove",{fingerprint:x.fingerprint});
+          };
+        });
+        status.textContent = catalog.local.length+" local · "+catalog.remote.length+" remote aliases";
+      } catch (err) {
+        status.textContent = err.message;
+      } finally {
+        running=false;
+        download.textContent="Download";
+        box.querySelectorAll("button,input,select").forEach(x=>x.disabled=false);
+        select.onchange();
+      }
+    }
+    box.querySelector("#refreshImages").onclick=()=>run("refresh");
+    download.onclick=()=>run("download",{image:select.value});
+    run("list");
+  }
   async function details(c, n) {
-    c.innerHTML = `<div class="page-head"><div><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}<a class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel" id="normalStats">Connecting…</section>`;
+    c.innerHTML = `<div class="page-head"><div><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel" id="normalStats">Connecting…</section><section class="panel" id="imageManager" hidden></section>`;
+    const manager = $("#imageManager");
+    $("#showImages").onclick = () => {
+      manager.hidden = !manager.hidden;
+      if (!manager.hidden && !manager.childElementCount) imageManager(manager,n.id);
+    };
+    const toggle = $("#modeToggle"), badge = $("#nodeMode"), createLink = $("#newContainer");
+    let maintenance, changing=false, version=0;
+    function mode(on) {
+      maintenance = on;
+      badge.textContent = on ? "Maintenance · new deployments paused" : "Maintenance off";
+      toggle.textContent = on ? "End maintenance" : "Start maintenance";
+      toggle.disabled = changing;
+      createLink.style.display = on ? "none" : "";
+    }
+    toggle.onclick = async () => {
+      if (changing) return;
+      changing=true;
+      version++;
+      toggle.disabled=true;
+      try {
+        const result=await post("/admin/nodes/"+n.id+"/maintenance",{maintenance:!maintenance});
+        mode(result.maintenance);
+      } catch(err) { toast(err.message,"error"); }
+      finally { changing=false; toggle.disabled=false; }
+    };
     $("#normalEdit").onclick = () => edit(n);
     $("#normalShell").onclick = () => shell("node", n.id);
     $("#normalKey").onclick = async () => {
       if (confirm("Disconnect the existing agent and revoke its key?"))
         try {
-          command(await post("/admin/nodes/" + n.id + "/enroll", {}));
+          command(await post("/admin/nodes/" + n.id + "/enroll", {}), true);
         } catch (e) {
           toast(e.message, "error");
         }
@@ -112,13 +216,18 @@ const Normal = (() => {
     async function update() {
       if (!box.isConnected) return;
       try {
+        const current=version;
         const a = await api("/admin/nodes/" + n.id + "/details"),
           h = a.host;
+        if (!changing && version===current) mode(a.maintenance);
         box.innerHTML = h
           ? `<h3>Online · ${a.items.length} containers · ${a.images.length} images</h3><div class="k2-stats-row">${[
               ["CPU", (h.cpu * 100).toFixed(1) + "% of " + h.cpus + " cores"],
               ["RAM", formatBytes(h.mem) + " / " + formatBytes(h.maxmem)],
-              ["Storage", formatBytes(h.disk) + " / " + formatBytes(h.maxdisk)],
+              ["Host root · free / total", h.hostTotal ? formatBytes(h.hostFree) + " / " + formatBytes(h.hostTotal) : "Update agent"],
+              ["LXD pool · free / total", h.protocol < 2 ? "Update agent" : h.maxdisk ? formatBytes(h.freeDisk) + " / " + formatBytes(h.maxdisk) : "Unavailable · check LXD"],
+              ["Configured VPS disks", a.allocated + " GiB"],
+              ["Operation", a.job ? esc(a.job.operation) + " · " + Math.max(0,Math.floor((Date.now()-a.job.started)/1000)) + "s" : "Idle"],
               [
                 "Network",
                 "↓ " + formatBytes(h.netin) + " ↑ " + formatBytes(h.netout),
@@ -198,31 +307,78 @@ const Normal = (() => {
     const spec = template ? JSON.parse(template.lxd) : {};
     const sel = template?.node_id || Number(mode);
     box.innerHTML = `<section class="panel"><h2>Deploy Linux container</h2><p>Automatic placement uses available capacity on nodes with the selected image.</p><form id="normalDeploy">
- <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
- ${limits(spec)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
- ${renew(false)}<div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save image and resources only. Edit or deploy saved specs from Templates.</p></form></section>`;
+ <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
+ ${limits(spec)}${startup(spec.startup)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
+ ${renew(false)}<label><input type="checkbox" id="templateOnly" style="width:auto"> Template only · ignore current capacity</label><p id="osAvailability" role="status"></p><div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save the image, resources and startup policy. Edit or deploy saved specs from Templates.</p></form></section>`;
     const f = $("#normalDeploy");
-    function fill() {
-      const selected = Number(f.elements.nodeId.value);
-      const list = [
-        ...new Set(
-          d.nodes
-            .filter((n) => !selected || n.id === selected)
-            .flatMap((n) => n.images),
-        ),
-      ].sort();
-      f.elements.image.innerHTML = list.length
-        ? list.map((x) => opt(x, x, x === spec.image)).join("")
-        : opt("", "Waiting for image list · refresh after agent sync");
+    const image = f.elements.image;
+    const status = f.querySelector("#osAvailability");
+    const create = f.querySelector("button[type=submit]");
+    const save = f.querySelector("#saveNormal");
+    const templateOnly = f.querySelector("#templateOnly");
+    templateOnly.onchange = () => schedule();
+    let version = 0, timer, submitting = false, preferred = spec.image || "";
+    image.onchange = () => { preferred = image.value; };
+    function buttons() {
+      create.disabled = templateOnly.checked || submitting || !image.value || image.disabled;
+      save.disabled = submitting || !image.value || image.disabled;
     }
-    f.elements.nodeId.onchange = fill;
-    fill();
+    function schedule(delay = 0) {
+      clearTimeout(timer);
+      const ticket = ++version;
+      if (!f.isConnected || submitting) return;
+      if (delay !== 15000) {
+        image.disabled = true;
+        image.innerHTML = opt("", "Checking availability…");
+        buttons();
+      }
+      timer = setTimeout(async () => {
+        if (!f.isConnected || submitting) return;
+        const params = new URLSearchParams();
+        if (templateOnly.checked) params.set("template","1");
+        for (const key of ["nodeId","cores","memory","disk"])
+          params.set(key, f.elements[key].value);
+        try {
+          const {images,reason} = await api("/admin/servers/normal/images?" + params);
+          if (ticket !== version || submitting) return;
+          const current = [...image.options].slice(1).map(x=>x.value);
+          if (image.disabled || JSON.stringify(current)!==JSON.stringify(images)) {
+            image.innerHTML = opt("", images.length ? "Select an OS" : "No available OS") +
+              images.map(x=>opt(x,x,x===preferred)).join("");
+          }
+          image.disabled = !images.length;
+          status.textContent = reason || (preferred && !images.includes(preferred)
+            ? "The previous OS is unavailable. Choose another." : "");
+        } catch (err) {
+          if (ticket !== version || submitting) return;
+          image.innerHTML = opt("", "Could not verify images");
+          image.disabled = true;
+          status.textContent = err.message;
+        }
+        buttons();
+        schedule(15000);
+      }, delay);
+    }
+    f.elements.nodeId.onchange = () => schedule();
+    for (const key of ["cores","memory","disk"])
+      f.elements[key].oninput = () => schedule(300);
+    schedule();
     bind(f, async (b, button) => {
-      b.autoRenew = !!b.autoRenew;
-      b.saveTemplate = button.id === "saveNormal";
-      if (b.expiresAt) b.expiresAt = new Date(b.expiresAt).toISOString();
-      const r = await post("/admin/servers/normal", b);
-      location.href = b.saveTemplate ? "/admin/templates" : "/servers/" + r.id;
+      if (submitting || !image.value || image.disabled || (templateOnly.checked && button !== save)) return;
+      submitting = true;
+      clearTimeout(timer);
+      ++version;
+      buttons();
+      try {
+        b.autoRenew = !!b.autoRenew;
+        b.saveTemplate = button.id === "saveNormal";
+        if (b.expiresAt) b.expiresAt = new Date(b.expiresAt).toISOString();
+        const r = await tracked("/admin/servers/normal", b, button);
+        location.href = b.saveTemplate ? "/admin/templates" : "/servers/" + r.id;
+      } finally {
+        submitting = false;
+        setTimeout(() => schedule(), 0);
+      }
     });
   }
   async function manage(id, reinstall = false) {
@@ -233,9 +389,9 @@ const Normal = (() => {
     if (!box) return;
     if (reinstall) {
       box.innerHTML = `<form class="panel" id="nReinstall"><h3>Reinstall Linux</h3><p>This permanently erases container data. Back up important files first.</p>${choice("image", "Image", images.map((x) => opt(x, x, x === d.image)).join(""))}${pwd()}${submit("Erase and reinstall")}</form>`;
-      bind($("#nReinstall"), async (b) => {
+      bind($("#nReinstall"), async (b, button) => {
         if (confirm("Erase all container files and reinstall?")) {
-          await post(url + "reinstall", b);
+          await tracked(url + "reinstall", b, button);
           location.reload();
         }
       });
@@ -245,7 +401,7 @@ const Normal = (() => {
     box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3><form id="nPassword">${pwd()}${submit("Change password")}</form>
  ${
    admin
-     ? `<hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${renew(autoRenew)}${submit("Apply limits")}</form>
+     ? `<hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
  <hr><form id="nOwner">${choice("userId", "Transfer ownership", options(users))}${submit("Transfer VPS")}</form>
  <hr><h3>Port forwarding</h3><p>Opens the node port on all interfaces of the chosen family. Upstream NAT and firewalls still apply.</p>
  ${d.ports.map((p, i) => `<p>${p.proto} · IPv${p.ipv6 ? 6 : 4} · ${p.host} → ${p.guest} ${btn("Remove", "drop" + i)}</p>`).join("")}

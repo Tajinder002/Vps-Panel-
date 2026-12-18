@@ -32,9 +32,11 @@ print(" ".join(k for k in ("root","eth0") if k not in devices))')
     step "configuring storage"
     pools=$(lxc storage list -f csv -c n)
     if [[ -z "$pools" ]]; then
-      free=$(df -BG --output=avail /var | awk 'NR==2 {print int($1)}')
-      size=$((free / 2))
-      if (( size > 30 )); then size=30; fi
+      free=$(df -B1 --output=avail /var | awk 'NR==2 {print int($1/1073741824)}')
+      local pct=${ALPM_POOL_PERCENT:-80}
+      [[ "$pct" =~ ^([1-9]|[1-8][0-9]|90)$ ]] || fail "ALPM_POOL_PERCENT must be 1 to 90"
+      size=$((free * pct / 100))
+      if (( size > free - 5 )); then size=$((free - 5)); fi
       (( size >= 2 )) || fail "Insufficient space on /var for LXD storage"
       echo "Creating a ${size} GiB Btrfs loop pool"
       lxc storage create alpm btrfs "size=${size}GiB"

@@ -1,11 +1,14 @@
 """ALPM outbound Linux agent. Only instances marked with user.alpm are managed."""
 
+import uuid
 import asyncio, base64, json, os, platform, pty, re, signal, subprocess, time
 from pathlib import Path
 import psutil
 from websockets.legacy.client import connect
 
 images = set()
+fingerprints = {}
+refresh_lock = asyncio.Lock()
 current_items = []
 previous = {}
 shells = {}
@@ -39,6 +42,8 @@ def managed(n):
 
 
 def discover():
+    global fingerprints
+    index = {}
     result = set()
     arch = platform.machine()
     for remote in ("images", "ubuntu"):
@@ -51,25 +56,83 @@ def discover():
                     if re.fullmatch(r"[a-zA-Z0-9._/-]+", name) and not re.search(
                         r"desktop|cloud|arm64|amd64", name
                     ):
-                        result.add(remote + ":" + name)
+                        key = remote + ":" + name
+                        result.add(key)
+                        fp = image.get("fingerprint", "")
+                        if re.fullmatch("[a-f0-9]{64}", fp):
+                            index[key] = fp
         except Exception as e:
             print(remote, str(e))
+    fingerprints = index
     return result
+
+
+def local_catalog():
+    bases = {(x.get("config") or {}).get("volatile.base_image") for x in read("list")}
+    result = []
+    for item in read("image", "list", "local:"):
+        fp = item.get("fingerprint", "")
+        if item.get("type") != "container" or not re.fullmatch("[0-9a-f]{64}", fp):
+            continue
+        aliases = [a["name"] for a in item.get("aliases") or []]
+        owned = len(aliases) == 1 and re.fullmatch("alpm-cache-[a-f0-9]{32}", aliases[0])
+        used = fp in bases or bool(item.get("used_by"))
+        result.append(dict(
+            fingerprint=fp,
+            label=(item.get("properties") or {}).get("description") or ", ".join(aliases) or fp[:12],
+            size=int(item.get("size") or 0),
+            inUse=used,
+            removable=bool(owned and not used and not item.get("public")),
+        ))
+    return result
+
+
+def image_operation(d):
+    action = d["action"]
+    if action == "download":
+        source = d["image"]
+        if source not in images:
+            raise ValueError("Image unavailable. Refresh the catalog.")
+        fingerprint = fingerprints.get(source)
+        if not fingerprint:
+            raise ValueError("Missing image fingerprint. Refresh the catalog.")
+        if any(i["fingerprint"] == fingerprint for i in local_catalog()):
+            raise ValueError("Already cached")
+        remote = source.split(":")[0]
+        lxc("image", "copy", remote + ":" + fingerprint, "local:", "--alias",
+            "alpm-cache-" + uuid.uuid4().hex, timeout=900)
+    elif action == "remove":
+        fp = d["fingerprint"]
+        if not any(i["fingerprint"] == fp and i["removable"] for i in local_catalog()):
+            raise ValueError("Image is protected, in use or no longer present")
+        lxc("image", "delete", "local:" + fp)
+    elif action != "list":
+        raise ValueError("Unknown image operation")
+    if action != "list":
+        return "OK"
+    local = local_catalog()
+    cached = {x["fingerprint"] for x in local}
+    return dict(local=local, remote=sorted(images),
+                cached=sorted(k for k in images if fingerprints.get(k) in cached))
 
 
 def sample():
     ram = psutil.virtual_memory()
     disk = psutil.disk_usage("/")
-    total, free = disk.total, disk.free
+    total = free = 0
+    pool = None
     try:
         pool = read("profile", "show", "default")["devices"]["root"]["pool"]
         st = json.loads(lxc("query", "/1.0/storage-pools/" + pool + "/resources"))[
             "space"
         ]
-        total = st["total"]
-        free = max(0, total - st["used"])
-    except Exception:
-        pass
+        total = int(st["total"])
+        free = max(0, total - int(st["used"]))
+        if total <= 0 or free > total:
+            raise ValueError("Invalid pool size")
+    except Exception as exc:
+        print("LXD storage unavailable:", exc)
+        total = free = 0
     net = psutil.net_io_counters()
     host = dict(
         cpu=psutil.cpu_percent() / 100,
@@ -79,7 +142,11 @@ def sample():
         freeRam=ram.available,
         disk=total - free,
         maxdisk=total,
-        freeDisk=min(free, disk.free),
+        freeDisk=free,
+        hostTotal=disk.total,
+        hostFree=disk.free,
+        pool=pool,
+        protocol=3,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -109,6 +176,7 @@ def sample():
         items.append(
             dict(
                 vmid=int(n[5:]),
+                boot=cfg.get("boot.autostart", "restore"),
                 status=x["status"].lower(),
                 cpu=max(0, (cpu - old) / max(0.01, now - last) / cores),
                 cpus=cores,
@@ -146,10 +214,15 @@ def configure(n, d):
             "limits.cpu": str(int(d["cores"])),
             "limits.memory": str(int(d["memory"])) + "MiB",
             "security.privileged": "false",
-            "boot.autostart": "false",
             "limits.memory.swap": "true" if d["swap"] else "false",
         }
     )
+    # An unset key restores LXD's last state. True would also start
+    # containers that the owner deliberately stopped.
+    if d.get("startup", "restore") == "restore":
+        c.pop("boot.autostart", None)
+    else:
+        c["boot.autostart"] = "false"
     if d["swap"]:
         if not Path("/sys/fs/cgroup/cgroup.controllers").exists():
             raise ValueError("Swap quota needs cgroup v2")
@@ -177,6 +250,13 @@ def credentials(n, d):
     )
 
 
+def image_source(alias):
+    fp = fingerprints.get(alias)
+    if fp and any(item["fingerprint"] == fp for item in read("image", "list", "local:")):
+        return "local:" + fp
+    return alias
+
+
 def operation(op, d):
     n = instance(d["vmid"])
     if op != "create":
@@ -184,13 +264,21 @@ def operation(op, d):
     if op in ("create", "reinstall"):
         if d["image"] not in images:
             raise ValueError("Image unavailable")
+        source = image_source(d["image"])
+        snapshot = None
+        running = False
         if op == "create":
-            lxc("init", d["image"], n, timeout=240)
+            lxc("init", source, n, timeout=900)
         else:
-            if read("list", n)[0]["status"] == "Running":
-                lxc("stop", n, "--force")
-            lxc("rebuild", d["image"], n, timeout=240)
+            running = read("list", n)[0]["status"] == "Running"
+            snapshot = "before-reinstall-" + uuid.uuid4().hex
+            # Refuse destructive work unless the recovery point exists.
+            lxc("snapshot", n, snapshot, timeout=900)
         try:
+            if snapshot:
+                if running:
+                    lxc("stop", n, "--timeout=30")
+                lxc("rebuild", source, n, timeout=900)
             configure(n, d)
             lxc("start", n)
             for i in range(15):
@@ -211,10 +299,24 @@ def operation(op, d):
                     if i == 14:
                         raise
                     time.sleep(1)
-        except Exception:
-            if op == "create":
+        except Exception as original:
+            if not snapshot:
                 lxc("delete", n, "--force")
-            raise
+                raise
+            try:
+                if read("list", n)[0]["status"] == "Running":
+                    lxc("stop", n, "--force")
+                lxc("restore", n, snapshot, timeout=900)
+                if running:
+                    lxc("start", n)
+            except Exception as recovery:
+                raise RuntimeError(f"Recovery needed. Keep {n}/{snapshot}. {recovery}") from original
+            raise RuntimeError(f"Reinstall failed. Restored {n}/{snapshot}. {original}") from original
+        if snapshot:
+            try:
+                lxc("delete", n + "/" + snapshot, timeout=900)
+            except Exception as exc:
+                print("Snapshot retained:", snapshot, exc)
     elif op == "password":
         credentials(n, d)
     elif op == "edit":
@@ -256,14 +358,39 @@ def operation(op, d):
     return "OK"
 
 
+# Keep completed operations until the panel commits them and acknowledges.
+def receipt(key):
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise ValueError("Invalid operation ID")
+    return Path("result-" + key + ".json")
+
+
 async def job(ws, m):
     d = m["data"]
     reply = {"key": m.get("key")}
+    if m.get("tracked"):
+        dest = receipt(m["key"])
+        # Survives process death. Never replay a destructive command.
+        marker = dest.with_suffix(".active")
+        marker.write_text(str(d["vmid"]))
     try:
         async with locks.setdefault(d["vmid"], asyncio.Lock()):
-            reply["result"] = await asyncio.to_thread(operation, m["op"], d)
+            if m["op"] == "images":
+                if d["action"] == "refresh":
+                    await refresh_images()
+                    reply["result"] = "OK"
+                else:
+                    reply["result"] = await asyncio.to_thread(image_operation, d)
+            else:
+                reply["result"] = await asyncio.to_thread(operation, m["op"], d)
     except Exception as e:
         reply["error"] = str(e)[:350]
+    if m.get("tracked"):
+        dest = receipt(m["key"])
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(reply))
+        os.replace(tmp, dest)
+        marker.unlink(missing_ok=True)
     if m.get("key"):
         await ws.send(json.dumps(reply))
 
@@ -325,27 +452,68 @@ async def terminal(ws, m):
         os.write(shells[key][1], base64.b64decode(m["input"]))
 
 
-async def refresh():
+async def refresh_images():
     global images
+    async with refresh_lock:
+        images = await asyncio.to_thread(discover)
+
+
+async def refresh():
     while True:
-        found = await asyncio.to_thread(discover)
-        if found:
-            images = found
-        await asyncio.sleep(1800 if images else 60)
+        await refresh_images()
+        await asyncio.sleep(300 if images else 60)
 
 
 async def report(ws):
     while True:
         await ws.send(json.dumps(await asyncio.to_thread(sample)))
+        for path in Path(".").glob("result-*.json"):
+            try:
+                await ws.send(path.read_text())
+            except FileNotFoundError:
+                pass
         await asyncio.sleep(5)
+
+
+def sync_boot(vmid, desired):
+    n = instance(vmid)
+    managed(n)
+    if desired == "restore":
+        lxc("config", "unset", n, "boot.autostart")
+    elif desired == "false":
+        lxc("config", "set", n, "boot.autostart", "false")
+
+
+async def sync_policies(policies):
+    for policy in policies:
+        vmid = policy["vmid"]
+        lock = locks.setdefault(vmid, asyncio.Lock())
+        if lock.locked():
+            continue
+        async with lock:
+            try:
+                await asyncio.to_thread(sync_boot, vmid, policy["boot"])
+            except Exception as exc:
+                print("Startup policy update failed", vmid, exc)
 
 
 async def receive(ws):
     async for raw in ws:
         m = json.loads(raw)
-        if "secret" in m:
+        if "probe" in m:
+            key = m["probe"]
+            dest = receipt(key)
+            if dest.exists():
+                await ws.send(dest.read_text())
+            elif not dest.with_suffix(".active").exists():
+                await ws.send(json.dumps(dict(key=key, error="Agent did not receive the operation. Check node state before retrying.")))
+        elif "ack" in m:
+            receipt(m["ack"]).unlink(missing_ok=True)
+        elif "secret" in m:
             Path("secret.tmp").write_text(m["secret"])
             os.replace("secret.tmp", "secret")
+        elif "bootPolicies" in m:
+            asyncio.create_task(sync_policies(m["bootPolicies"]))
         elif "locked" in m:
             for vmid in m["locked"]:
                 if any(
@@ -362,7 +530,20 @@ async def receive(ws):
             asyncio.create_task(job(ws, m))
 
 
+def recover_interrupted():
+    for marker in Path(".").glob("result-*.active"):
+        key = marker.stem[7:]
+        dest = receipt(key)
+        if not dest.exists():
+            vmid = int(marker.read_text())
+            tmp = dest.with_suffix(".tmp")
+            tmp.write_text(json.dumps(dict(key=key, error=f"Agent restarted during operation. Inspect alpm-{vmid} and its snapshots before retrying.")))
+            os.replace(tmp, dest)
+        marker.unlink()
+
+
 async def main():
+    recover_interrupted()
     url = (
         Path("panel").read_text().strip().replace("https://", "wss://")
         + "/ws/normal-agent"

@@ -14,6 +14,10 @@ function num(x, min = 0, max = 10000000) {
   );
   return x;
 }
+function startup(value = "restore") {
+  check(["restore", "off"].includes(value), "Invalid startup policy");
+  return value;
+}
 const limits = (b) => ({
   cores: num(b.cores, 1, 4096),
   memory: num(b.memory, 128),
@@ -51,6 +55,7 @@ module.exports = function ({
     run = (q, ...a) => db.prepare(q).run(...a);
   for (const [table, key, def] of [
     ["nodes", "kind", "TEXT DEFAULT 'pve'"],
+    ["nodes", "maintenance", "INTEGER NOT NULL DEFAULT 0"],
     ["nodes", "caps", "TEXT DEFAULT '{}'"],
     ["servers", "lxd", "TEXT DEFAULT NULL"],
     ["vm_templates", "lxd", "TEXT DEFAULT NULL"],
@@ -71,6 +76,63 @@ module.exports = function ({
   const send = (w, p) => {
     if (w.readyState === 1) w.send(JSON.stringify(p));
   };
+  db.exec(`CREATE TABLE IF NOT EXISTS normal_operations(
+    key TEXT PRIMARY KEY, node INTEGER, actor INTEGER, operation TEXT,
+    vmid INTEGER, payload TEXT, started INTEGER, result TEXT);
+    CREATE UNIQUE INDEX IF NOT EXISTS normal_running ON normal_operations(node)
+      WHERE result IS NULL`);
+  db.exec(`CREATE TRIGGER IF NOT EXISTS normal_pending_owner BEFORE DELETE ON users
+    WHEN EXISTS(SELECT 1 FROM normal_operations WHERE result IS NULL
+      AND operation='create' AND json_extract(payload,'$.user')=OLD.id)
+    BEGIN SELECT RAISE(ABORT,'VPS creation in progress for this user'); END`);
+  const pending = id => get("SELECT key,operation,vmid,started FROM normal_operations WHERE node=? AND result IS NULL", id);
+  function dispatch(r,s,n,operation,data,payload) {
+    const w = peers.get(n.id);
+    check(w?.readyState === 1 && w.snapshot?.host.protocol >= 2,
+      "Update the Normal Node agent before creating or reinstalling a VPS",409);
+    const key = token();
+    // Only non-secret deployment metadata is persisted.
+    run("INSERT INTO normal_operations VALUES(?,?,?,?,?,?,?,NULL)",
+      key,n.id,r.user.id,operation,data.vmid,JSON.stringify(payload),Date.now());
+    send(w,{key,op:operation,data,tracked:true});
+    s.status(202).json({job:key});
+  }
+  const finish = db.transaction((nodeId,m) => {
+    const job = get("SELECT * FROM normal_operations WHERE node=? AND key=?",nodeId,m.key);
+    if (!job || job.result) return;
+    if (job.operation === "images") {
+      const {action,target} = JSON.parse(job.payload);
+      const result = m.error ? {error:String(m.error).slice(0,400)} : {ok:true};
+      run("UPDATE normal_operations SET result=?,payload=NULL WHERE key=?",JSON.stringify(result),m.key);
+      audit(get("SELECT id FROM users WHERE id=?",job.actor)?.id,
+        "normal_images_"+action+(m.error?"_failed":""),nodeId+" "+target,null);
+      return;
+    }
+    const {spec,user,exp,renew,serverId} = JSON.parse(job.payload);
+    const {image,name} = spec;
+    let id = serverId;
+    if (!m.error) {
+      if (job.operation === "create") {
+        id = run(
+          "INSERT INTO servers(user_id,node_id,vmid,type,pve_node,name,lxd,os_type,os_label,provision_mode,duration_days,expires_at,auto_renew) VALUES(?,?,?,'lxc','lxd',?,?,?,?,'lxd',?,?,?)",
+          user,nodeId,job.vmid,name,JSON.stringify(spec),image.split(":")[1].split("/")[0],
+          image,exp.duration_days,exp.expires_at,renew).lastInsertRowid;
+      } else {
+        check(run("UPDATE servers SET lxd=?,os_label=?,os_type=? WHERE id=? AND node_id=? AND vmid=?",
+          JSON.stringify(spec),image,image.split(":")[1].split("/")[0],id,nodeId,job.vmid).changes);
+      }
+    }
+    const result = m.error ? {error:String(m.error).slice(0,400)} : {ok:true,id,nodeId,vmid:job.vmid};
+    run("UPDATE normal_operations SET result=?,payload=NULL WHERE key=?",JSON.stringify(result),m.key);
+    audit(get("SELECT id FROM users WHERE id=?",job.actor)?.id,
+      "normal_"+job.operation+(m.error?"_failed":""),String(id || job.vmid),null);
+    return m.error ? null : {id, op:job.operation};
+  });
+  app.get("/api/normal/jobs/:key", wrap((r,s)=>{
+    const job = get("SELECT actor,started,result FROM normal_operations WHERE key=?",r.params.key);
+    check(job && (job.actor === r.user.id || r.user.role === "admin"),"Unknown operation",404);
+    s.json(job.result ? JSON.parse(job.result) : {pending:true,started:job.started});
+  }));
   function call(id, op, data = {}) {
     const w = peers.get(id);
     check(
@@ -83,7 +145,7 @@ module.exports = function ({
       const timer = setTimeout(
         () =>
           done({ error: "Agent timeout. Check node state before retrying." }),
-        360000,
+        op === "images" ? 1100000 : 360000,
       );
       function done(m) {
         clearTimeout(timer);
@@ -161,12 +223,22 @@ module.exports = function ({
               }
               return;
             }
-            if (m.key) return w.jobs.get(m.key)?.(m);
+            if (m.key) {
+              if (w.jobs.has(m.key)) return w.jobs.get(m.key)(m);
+              const result = finish(id,m);
+              send(w,{ack:m.key});
+              if (result) notify(result.id,result.op);
+              return;
+            }
             if (!Array.isArray(m.items) || !Array.isArray(m.images) || !m.host)
               return w.terminate();
             const now = Date.now();
             w.seen = now;
-            if (!w.snapshot) online(n);
+            if (!w.snapshot) {
+              online(n);
+              const job = pending(id);
+              if (job && m.host.protocol >= 2) send(w,{probe:job.key});
+            }
             const clean = (x) =>
               Object.fromEntries(
                 [
@@ -181,6 +253,7 @@ module.exports = function ({
                   "netout",
                   "diskread",
                   "diskwrite",
+                  "hostTotal","hostFree","protocol",
                   "freeDisk",
                   "freeRam",
                 ].map((k) => [k, Math.max(0, Number(x[k]) || 0)]),
@@ -193,7 +266,7 @@ module.exports = function ({
               type: "lxc",
             }));
             w.snapshot = {
-              host: { ...clean(m.host), node: "lxd", status: "online" },
+              host: { ...clean(m.host), pool:String(m.host.pool || ""), node: "lxd", status: "online" },
               items,
               images: m.images.filter(
                 (i) =>
@@ -208,10 +281,24 @@ module.exports = function ({
               if (a.length > 720) a.shift();
               history.set(key, a);
             }
-            const locked = all(
-              "SELECT vmid FROM servers WHERE node_id=? AND is_suspended=1",
+            const assigned = all(
+              "SELECT vmid,is_suspended,lxd FROM servers WHERE node_id=? AND lxd IS NOT NULL",
               id,
-            ).map((x) => x.vmid);
+            );
+            const locked = assigned.filter(x => x.is_suspended).map(x => x.vmid);
+            // Older agents omit boot. Only reconcile assigned, managed containers.
+            const reported = new Map(m.items.map(x => [Number(x.vmid), x.boot]));
+            const bootPolicies = [];
+            if (!busy.has(id)) {
+              for (const row of assigned) {
+                const actual = reported.get(row.vmid);
+                if (typeof actual !== "string") continue;
+                const off = row.is_suspended || JSON.parse(row.lxd).startup === "off";
+                const boot = off ? "false" : "restore";
+                if (actual !== boot) bootPolicies.push({vmid: row.vmid, boot});
+              }
+            }
+            if (bootPolicies.length) send(w, {bootPolicies});
             if (locked.length) send(w, { locked });
           } catch {
             w.terminate();
@@ -341,17 +428,39 @@ module.exports = function ({
   app.use(
     base + "/:id",
     admin,
-    wrap((r, s, next) => {
+    wrap(async (r, s, next) => {
       const n = node(Number(r.params.id));
       if (!n) return next();
       if (r.method === "DELETE") {
-        check(!busy.has(n.id), "Node busy");
+        check(!busy.has(n.id) && !pending(n.id), "Node busy");
         check(
           !get("SELECT id FROM servers WHERE node_id=?", n.id),
           "Delete or move assigned servers first",
         );
         peers.get(n.id)?.terminate();
         return next();
+      }
+      if (r.path === "/maintenance" && r.method === "POST") {
+        const value = r.body.maintenance;
+        check(typeof value === "boolean","Choose maintenance on or off");
+        run("UPDATE nodes SET maintenance=? WHERE id=?",Number(value),n.id);
+        audit(r.user.id,"normal_maintenance",n.id+" "+(value?"on":"off"),r);
+        return s.json({maintenance:value});
+      }
+      if (r.path === "/images" && r.method === "POST") {
+        const a = active(n.id);
+        check(a, "Agent offline", 409);
+        check(a.host.protocol >= 3, "Update the node agent to manage images",409);
+        const {action,image,fingerprint} = r.body;
+        check(["list","refresh","download","remove"].includes(action),"Invalid image action");
+        if (action==="download") check(a.images.includes(image),"Refresh the catalog and select an available image",409);
+        if (action==="remove") check(typeof fingerprint === "string" && /^[a-f0-9]{64}$/.test(fingerprint),"Invalid fingerprint");
+        if(action==="list") {
+          return s.json(await call(n.id,"images",{vmid:0,action}));
+        }
+        return lock(n.id,async ()=>{
+          dispatch(r,s,n,"images",{vmid:0,action,image,fingerprint},{action,target:image || fingerprint || ""});
+        });
       }
       if (r.path === "/enroll" && r.method === "POST") {
         audit(r.user.id, "normal_rotate", String(n.id), r);
@@ -364,8 +473,12 @@ module.exports = function ({
       if (r.path === "/details" && r.method === "GET")
         return s.json({
           ...active(n.id),
+          maintenance: !!n.maintenance,
           online: !!active(n.id),
           caps: JSON.parse(n.caps),
+          job: pending(n.id),
+          allocated: all("SELECT lxd FROM servers WHERE node_id=? AND lxd IS NOT NULL",n.id)
+            .reduce((sum,x)=>sum+JSON.parse(x.lxd).disk,0),
         });
       if (["PATCH", "PUT"].includes(r.method) && r.path === "/") {
         const b = r.body,
@@ -390,35 +503,33 @@ module.exports = function ({
       check(false, "Unsupported Normal Node action");
     }),
   );
-  function room(n, d, omit = 0) {
+  function capacity(n,d,omit) {
     const h = active(n.id)?.host;
-    if (!h || !n.enabled || (!omit && busy.has(n.id))) return -1;
-    const c = JSON.parse(n.caps),
-      used = all(
-        "SELECT lxd FROM servers WHERE node_id=? AND id!=?",
-        n.id,
-        omit,
-      ).map((x) => JSON.parse(x.lxd));
-    const available = ["cores", "memory", "disk"].map((k, i) => {
-      const physical = [h.cpus, h.maxmem / 2 ** 20, h.maxdisk / 2 ** 30][i];
-      const total = Math.min(c[k] || physical, physical);
-      return (
-        (total - d[k] - used.reduce((sum, x) => sum + x[k], 0)) /
-        Math.max(total, 1)
-      );
-    });
-    const old = omit
-      ? JSON.parse(get("SELECT lxd FROM servers WHERE id=?", omit).lxd)
-      : { disk: 0, memory: 0 };
-    if (
-      h.freeDisk < (d.disk - old.disk) * 2 ** 30 ||
-      h.freeRam < (d.memory - old.memory) * 2 ** 20
-    )
-      return -1;
-    return Math.min(...available);
+    if (!n.enabled || !h) return {error:"Node offline or disabled"};
+    if (pending(n.id) || (!omit && busy.has(n.id))) return {error:"Node busy with another operation"};
+    if (h.protocol < 2) return {error:"Update the Normal Node agent to verify LXD storage"};
+    if (!h.maxdisk) return {error:"LXD storage unavailable. Check the default profile and pool"};
+    const used = all("SELECT lxd FROM servers WHERE node_id=? AND id!=? AND lxd IS NOT NULL",n.id,omit||0)
+      .map(x=>JSON.parse(x.lxd));
+    const caps = JSON.parse(n.caps);
+    const old = omit ? JSON.parse(get("SELECT lxd FROM servers WHERE id=?",omit).lxd) : {};
+    const errors = [];
+    let score = 1;
+    for (const [key,label,total,free] of [
+      ["disk","Disk (GiB)",h.maxdisk/2**30,h.freeDisk/2**30],
+      ["memory","RAM (MiB)",h.maxmem/2**20,h.freeRam/2**20],
+      ["cores","CPU cores",h.cpus,h.cpus]
+    ]) {
+      const limit = Math.min(caps[key] || total,total);
+      const left = limit - used.reduce((sum,x)=>sum+x[key],0);
+      const available = Math.max(0,Math.floor(Math.min(left,free+(old[key]||0))));
+      if (available < d[key]) errors.push(label+" requested "+d[key]+", available "+available);
+      score = Math.min(score,(left-d[key])/Math.max(1,limit));
+    }
+    return {score,error:errors.join(". ")};
   }
   async function lock(id, fn) {
-    check(!busy.has(id), "Node busy, retry shortly", 409);
+    check(!busy.has(id) && !pending(id), "Node busy, retry shortly", 409);
     busy.add(id);
     try {
       return await fn();
@@ -427,10 +538,34 @@ module.exports = function ({
     }
   }
   const create = "/api/admin/servers/normal";
+  // Preview and creation share the same eligibility checks.
+  function deploymentChoices(b,d,image) {
+    const selected = num(b.nodeId || 0);
+    return all("SELECT * FROM nodes WHERE kind='normal' AND enabled=1")
+      .filter(n=>!selected || n.id === selected)
+      .map(n=>{
+        if (n.maintenance && !b.saveTemplate) return {n,error:"Maintenance mode. New deployments paused"};
+        const agent = active(n.id);
+        if (!agent) return {n,error:"Offline"};
+        if (!agent.images.length) return {n,error:"No compatible images reported"};
+        if (image !== undefined && !agent.images.includes(image))
+          return {n,error:"Selected OS unavailable"};
+        return {n,images:agent.images,...(b.saveTemplate===true ? {score:0} : capacity(n,d))};
+      });
+  }
+  app.get(create+"/images",admin,wrap((r,s)=>{
+    const b = {...r.query,saveTemplate:r.query.template==="1"};
+    const choices = deploymentChoices(b,limits(b));
+    const images = [...new Set(choices.filter(x=>!x.error).flatMap(x=>x.images))].sort();
+    s.set("Cache-Control","no-store").json({
+      images,
+      reason: images.length ? "" : choices.map(x=>x.n.name+": "+x.error).join(" | ") || "No enabled Normal Node"
+    });
+  }));
   app.get(create, admin, (r, s) =>
     s.json({
       nodes: all(
-        "SELECT id,name FROM nodes WHERE kind='normal' AND enabled=1",
+        "SELECT id,name,maintenance FROM nodes WHERE kind='normal' AND enabled=1",
       ).map((n) => ({
         ...n,
         images: active(n.id)?.images || [],
@@ -447,23 +582,22 @@ module.exports = function ({
     admin,
     wrap(async (r, s) => {
       const b = r.body,
-        d = limits(b),
+        d = {...limits(b), startup: startup(b.startup)},
         image = b.image;
       num(b.nodeId || 0);
       check(typeof b.name === "string");
-      const choices = all(
-        "SELECT * FROM nodes WHERE kind='normal' AND enabled=1",
-      )
-        .filter(
-          (n) =>
-            (!Number(b.nodeId) || n.id === Number(b.nodeId)) &&
-            active(n.id)?.images.includes(image),
-        )
-        .map((n) => [n, room(n, d)])
-        .filter((x) => x[1] >= 0)
-        .sort((a, b) => b[1] - a[1]);
-      const n = choices[0]?.[0];
-      check(n, "No online node with this image and enough capacity", 409);
+      check(typeof image === "string" && image.length > 0,"Select an available OS");
+      if (b.saveTemplate !== true) {
+        const same = all("SELECT payload FROM normal_operations WHERE operation='create' AND result IS NULL")
+          .some(x => {
+            const p = JSON.parse(x.payload);
+            return p.user === Number(b.userId) && p.spec.name.toLowerCase() === b.name.toLowerCase();
+          });
+        check(!same,"Creation already pending for this owner and hostname",409);
+      }
+      const choices = deploymentChoices(b,d,image);
+      const n = choices.filter(x=>!x.error).sort((a,b)=>b.score-a.score)[0]?.n;
+      check(n,choices.map(x=>x.n.name+": "+x.error).join(" | ") || "No enabled Normal Node",409);
       const name = b.name;
       check(
         typeof name === "string" &&
@@ -502,35 +636,10 @@ module.exports = function ({
         check(exp.duration_days > 0, "Choose an interval of at least one day");
       const vmid = crypto.randomInt(10000000, 99999999),
         spec = { ...d, image, username, name, ports: [] };
-      await lock(n.id, async () => {
-        await call(n.id, "create", {
-          ...spec,
-          vmid,
-          password: password(b.password),
-        });
-        let id;
-        try {
-          id = run(
-            "INSERT INTO servers(user_id,node_id,vmid,type,pve_node,name,lxd,os_type,os_label,provision_mode,duration_days,expires_at,auto_renew) VALUES(?,?,?,'lxc','lxd',?,?,?,?,'lxd',?,?,?)",
-            user,
-            n.id,
-            vmid,
-            name,
-            JSON.stringify(spec),
-            image.split(":")[1].split("/")[0],
-            image,
-            exp.duration_days,
-            exp.expires_at,
-            Number(b.autoRenew === true),
-          ).lastInsertRowid;
-        } catch (e) {
-          await call(n.id, "delete", { vmid });
-          throw e;
-        }
-        audit(r.user.id, "normal_create", String(id), r);
-        notify(id, "create");
-        s.json({ ok: true, id, nodeId: n.id, vmid });
-      });
+      check(!get("SELECT id FROM servers WHERE node_id=? AND name=? COLLATE NOCASE",n.id,name),
+        "A server with this name already exists on the node",409);
+      dispatch(r,s,n,"create",{...spec,vmid,password:password(b.password)},
+        {spec,user,exp,renew:Number(b.autoRenew===true)});
     }),
   );
   app.use(
@@ -603,14 +712,13 @@ module.exports = function ({
           if (op === "edit") {
             if (r.body.autoRenew)
               check(row.duration_days > 0, "Renew with a duration first");
-            const d = limits(r.body);
-            const space = room(n, d, id);
-            check(
-              space >= 0 && d.disk >= spec.disk,
-              "Insufficient capacity or disk shrink requested",
-            );
+            const d = {...limits(r.body), startup: startup(r.body.startup ?? spec.startup)};
+            const space = capacity(n,d,id);
+            check(!space.error,space.error,409);
+            check(d.disk >= spec.disk,"Disk size cannot shrink");
             Object.assign(spec, d);
             Object.assign(data, d);
+            if (row.is_suspended) data.startup = "off";
           }
           if (op === "forward") {
             const p = {
@@ -639,6 +747,7 @@ module.exports = function ({
               username: spec.username,
               password: password(r.body.password),
             });
+          if (op === "reinstall") return dispatch(r,s,n,op,data,{spec,serverId:id});
           await call(n.id, op, data);
           if (op === "edit" && typeof r.body.autoRenew === "boolean")
             run(
@@ -696,6 +805,7 @@ module.exports = function ({
           /^status\/(start|stop|shutdown|reboot|reset)$/.test(op),
         "Unsupported LXD operation",
       );
+      check(pending(n.id)?.vmid !== vmid,"Operation in progress",409);
       return call(n.id, op.slice(7), { vmid });
     },
   };

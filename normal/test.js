@@ -5,6 +5,24 @@ const assert = require("node:assert/strict"),
   fs = require("fs"),
   WS = require("ws"),
   crypto = require("crypto");
+function testExpiry() {
+  const source = fs.readFileSync("public/assets/panel-core.js","utf8");
+  const local = require("node:vm").runInNewContext("("+source.slice(source.indexOf("function localExpiry"),source.indexOf("async function api(url")).trim()+")");
+  const zone = process.env.TZ;
+  try {
+    process.env.TZ="Asia/Kolkata";
+    const stamp = "2026-12-18T16:30:00.000Z";
+    assert.equal(local(stamp),"2026-12-18T22:00");
+    assert.equal(new Date(local(stamp)).toISOString(),stamp);
+    process.env.TZ="America/New_York";
+    assert.equal(local("2026-07-01T12:00:00Z"),"2026-07-01T08:00");
+    assert.equal(local("2026-01-01T12:00:00Z"),"2026-01-01T07:00");
+  } finally {
+    if(zone===undefined) delete process.env.TZ;
+    else process.env.TZ=zone;
+  }
+}
+testExpiry();
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "normal-test-"));
 const port = 31000 + crypto.randomInt(9000),
   base = "http://127.0.0.1:" + port;
@@ -28,6 +46,14 @@ async function request(url, b, status = 200, method = b ? "POST" : "GET") {
     body: JSON.stringify(b),
   });
   const j = await r.json();
+  if (r.status === 202 && j.job && status===200) {
+    for (let i=0;i<80;i++) {
+      const x=await request("/normal/jobs/"+j.job);
+      if (!x.pending) { assert(!x.error,x.error); return x; }
+      await pause(30);
+    }
+    assert.fail("job did not complete");
+  }
   assert.equal(r.status, status, url + " " + (j.error || ""));
   if (j.csrfToken) {
     headers.Cookie = r.headers.get("set-cookie").split(";")[0];
@@ -41,8 +67,9 @@ async function agent(name, cores) {
     headers: { Authorization: "Bearer " + n.secret },
   });
   const state = {
-    images: ["images:debian/12"],
+    images: ["images:debian/12", "images:"+name, "images:debian/12"],
     host: {
+      protocol: 3,
       cpus: 4,
       maxmem: 8 * 2 ** 30,
       freeRam: 6 * 2 ** 30,
@@ -73,7 +100,12 @@ async function agent(name, cores) {
       state.items.push({ vmid, status: "running", cpus: 2, maxmem: 1024 ** 3 });
     if (m.op === "stop") state.items[0].status = "stopped";
     update();
-    w.send(JSON.stringify({ key: m.key, result: "OK" }));
+    const result = m.op === "images" && m.data.action==="list" ?
+      {local:[],remote:state.images,cached:[]} : "OK";
+    const reply = JSON.stringify({ key: m.key, result });
+    if (m.tracked) {
+      setTimeout(()=>{ w.send(reply); w.send(reply); },150);
+    } else w.send(reply);
   });
   await new Promise((resolve, reject) => {
     w.once("message", resolve);
@@ -88,6 +120,11 @@ async function main() {
     } catch {}
     await pause(100);
   }
+  for(const asset of ["/xterm/css/xterm.css","/xterm/lib/xterm.js","/xterm-addon-fit/lib/addon-fit.js"]) {
+    const response = await fetch(base+asset);
+    assert.equal(response.status,200,asset);
+    assert.match(response.headers.get("content-type"),/javascript|css/);
+  }
   const a = {
     username: "admin",
     password: "Example-99#pass",
@@ -98,6 +135,13 @@ async function main() {
   await agent("small", 1);
   const large = await agent("large", 4);
   await pause(100);
+  const preview = "/admin/servers/normal/images?memory=1024&disk=5&cores=2";
+  assert.deepEqual((await request(preview)).images,["images:debian/12","images:large"]);
+  assert.deepEqual((await request(preview+"&nodeId=1")).images,[]);
+  assert.match((await request(preview+"&nodeId=1")).reason,/CPU cores/);
+  assert.deepEqual((await request(preview.replace("cores=2","cores=1")+"&nodeId=1")).images,
+    ["images:debian/12","images:small"]);
+  assert.deepEqual((await request(preview.replace("disk=5","disk=200"))).images,[]);
   const b = {
     name: "guest-1",
     image: "images:debian/12",
@@ -107,20 +151,55 @@ async function main() {
     password: "only-for-testing",
     userId: 1,
   };
-  await request("/admin/servers/normal", { ...b, nodeId: 1 }, 409);
+  assert.match((await request("/admin/servers/normal", { ...b, nodeId: 1 }, 409)).error,/CPU cores/);
+  assert.match((await request("/admin/servers/normal", {...b, disk:200},409)).error,/Disk .*requested 200, available 40/);
+  assert.match((await request("/admin/servers/normal", {...b, memory:7900},409)).error,/RAM .*available 6144/);
+  assert.match((await request("/admin/servers/normal", {...b, image:"missing"},409)).error,/OS unavailable/);
+  await request("/admin/servers/normal", {...b, disk:200, saveTemplate:true});
   await request("/admin/servers/normal", { ...b, saveTemplate: true });
-  const { id, nodeId, vmid } = await request("/admin/servers/normal", b);
+  const adminNode="/admin/nodes/"+large;
+  await request(adminNode+"/maintenance",{maintenance:true});
+  assert.equal((await request(adminNode+"/details")).maintenance,true);
+  assert.deepEqual((await request(preview)).images,[]);
+  assert.match((await request("/admin/servers/normal",{...b,nodeId:large},409)).error,/Maintenance/);
+  assert.match((await request("/admin/servers/normal",b,409)).error,/Maintenance/);
+  assert((await request(adminNode+"/images",{action:"list"})).remote.includes(b.image));
+  await request(adminNode+"/images",{action:"download",image:"missing"},409);
+  await request(adminNode+"/images",{action:"remove",fingerprint:"oops"},400);
+  for(const action of ["refresh","download","remove"])
+    assert((await request(adminNode+"/images",{action,image:b.image,fingerprint:"a".repeat(64)})).ok);
+  await request(adminNode+"/maintenance",{maintenance:false});
+  const queued = await request("/admin/servers/normal",b,202);
+  const path = "/normal/jobs/"+queued.job;
+  assert((await request(path)).pending);
+  assert.match((await request("/admin/servers/normal",b,409)).error,/already pending/);
+  let outcome;
+  for(let i=0;i<100;i++){
+    outcome=await request(path);
+    if(!outcome.pending)break;
+    await pause(25);
+  }
+  const { id,nodeId,vmid }=outcome;
+  assert.equal((await request("/dashboard")).servers.length,1);
   assert.equal(nodeId, large);
   const url = "/servers/" + id;
   assert.equal((await request("/dashboard")).servers[0].status, "running");
   assert.equal((await request(url + "/status")).status.cpus, 2);
   assert.equal((await request(url + "/config")).config.cores, 2);
   assert((await request(url + "/rrd")).rrd.length);
+  assert.equal((await request(url + "/normal")).spec.startup, "restore");
+  await request(url + "/edit", { ...b, startup: "invalid" }, 400);
+  await request(url + "/edit", { ...b, cores: 3, startup: "off" });
+  assert.equal((await request(url + "/normal")).spec.startup, "off");
   await request(url + "/edit", { ...b, cores: 3 });
+  assert.equal((await request(url + "/normal")).spec.startup, "off");
   await request(url + "/forward", { host: 8300, guest: 80 });
   await request(url + "/password", b);
   await request(url + "/reinstall", b);
+  await request(adminNode+"/maintenance",{maintenance:true});
+  assert.equal((await request(url+"/status")).status.status,"running");
   await request(url + "/action", { action: "stop" });
+  await request(adminNode+"/maintenance",{maintenance:false});
   await request(url + "/suspend", {});
   await request(url + "/renew", { days: 30 });
   const t = new WS("ws://127.0.0.1:" + port + "/ws/normal/server/" + id, {
@@ -144,6 +223,8 @@ async function main() {
   await request("/admin/users", user, 201);
   headers = { "Content-Type": "application/json" };
   await request("/auth/login", user);
+  await request(adminNode+"/maintenance",{maintenance:true},403);
+  await request(adminNode+"/images",{action:"list"},403);
   await request(url + "/normal", undefined, 404);
   await request("/admin/nodes/normal", { name: "denied" }, 403);
   const userHeaders = headers;
