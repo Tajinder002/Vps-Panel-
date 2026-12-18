@@ -206,13 +206,13 @@ On your first visit, the panel will prompt you to complete initial administrator
 | Variable | Required | Default | Description |
 |---|:---:|---|---|
 | `PORT` | No | `3000` | The TCP port ALPM listens on. |
-| `HOST` | No | `0.0.0.0` | Network interface to bind (`0.0.0.0` for all interfaces, `127.0.0.1` for localhost). |
+| `HOST` | No | `127.0.0.1` | Network interface to bind (`0.0.0.0` for all interfaces, `127.0.0.1` for localhost). |
 | `NODE_ENV` | No | `production` | Set to `production` or `development`. |
-| `DB_PATH` | No | `./data/atyro.sqlite` | File path to the SQLite database. |
+
 | `SESSION_SECRET` | **Yes** | — | Cryptographic secret used to sign session cookies and OAuth state tokens (min. 32 chars). |
 | `ENCRYPTION_KEY` | **Yes** | — | AES-256-GCM master key used to encrypt Proxmox token secrets and API keys at rest. |
-| `COOKIE_SECURE` | No | `false` | Set to `true` when serving over HTTPS/TLS so session cookies require HTTPS. |
-| `TRUST_PROXY` | No | `0` | Set to `1` (or your proxy IP) when behind Nginx, Caddy, or Cloudflare. |
+| `COOKIE_SECURE` | No | `true` | Set to `true` when serving over HTTPS/TLS so session cookies require HTTPS. |
+| `TRUST_PROXY` | No | `1` | Set to `1` (or your proxy IP) when behind Nginx, Caddy, or Cloudflare. |
 | `DISCORD_BOT_TOKEN` | No | — | Discord Bot Token from Discord Developer Portal for sending 2FA OTP DMs. |
 | `DISCORD_CLIENT_ID` | No | — | OAuth2 Client ID from Discord Developer Portal. |
 | `DISCORD_CLIENT_SECRET` | No | — | OAuth2 Client Secret from Discord Developer Portal. |
