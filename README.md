@@ -1,13 +1,13 @@
 # ALPM — Proxmox VPS Management Panel (v3.0)
  
-**[Quick installation](#installation-and-setup)** · Normal Node edition · Start with [NORMAL-NODES.md](NORMAL-NODES.md) for installation, migration, testing and the LXD API. The upstream guide below covers the original Proxmox features.
+**Normal Node edition** · Start with [NORMAL-NODES.md](NORMAL-NODES.md) for installation, migration, testing and the LXD API. The upstream guide below covers the original Proxmox features.
 
 
 <p align="center">
   <img src="https://img.shields.io/badge/ALPM-v3.0-orange?style=for-the-badge" alt="ALPM Version">
   <img src="https://img.shields.io/badge/Developer-Atyro%20Labs-white?style=for-the-badge" alt="Atyro Labs">
   <img src="https://img.shields.io/badge/Platform-Proxmox%20VE%207%20%2F%208%20%2F%209-orange?style=for-the-badge" alt="Proxmox VE">
-  <img src="https://img.shields.io/badge/Node.js-22%2B-green?style=for-the-badge" alt="Node.js">
+  <img src="https://img.shields.io/badge/Node.js-20%2B-green?style=for-the-badge" alt="Node.js">
   <img src="https://img.shields.io/badge/noVNC%20%2B%20xterm.js-Consoles-0ea5e9?style=for-the-badge" alt="noVNC and xterm.js">
   <img src="https://img.shields.io/badge/Discord%202FA-Enabled-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord 2FA">
   <img src="https://img.shields.io/badge/Encryption-HKDF--SHA256%20%2B%20AES--256--GCM-10b981?style=for-the-badge" alt="Encryption">
@@ -83,14 +83,14 @@ Built on **Node.js, Express.js, EJS, SQLite (`better-sqlite3`), and Socket.IO** 
 
 | Component | Technology | Purpose |
 |---|---|---|
-| **Runtime** | Node.js 22 or 24 | High-performance asynchronous JavaScript engine |
+| **Runtime** | Node.js (v20+) | High-performance asynchronous JavaScript engine |
 | **Backend Framework** | Express.js 4 | REST API routing, EJS rendering, and security middleware |
 | **Views & Frontend** | EJS + Vanilla JS + CSS3 | Dedicated auth/user/admin views with Dark & Light themes |
 | **Database** | SQLite 3 via `better-sqlite3` | Fast embedded SQL engine in WAL mode |
-| **Session Store** | `better-sqlite3` | Persistent SQLite sessions (`SameSite=Lax`, `session_version`) |
+| **Session Store** | `connect-sqlite3` | Persistent SQLite sessions (`SameSite=Lax`, `session_version`) |
 | **Virtualization API** | Proxmox VE REST API v2 | Direct HTTPS / Cloudflare Proxy management of QEMU & LXC |
 | **Real-Time Stream** | Socket.IO & `ws` | Scoped live telemetry, node alerts, VNC, and terminal proxying |
-| **Consoles** | `noVNC`, `@xterm/xterm`, `@xterm/addon-fit` | Graphical VNC display, serial terminal, and node root shell |
+| **Consoles** | `noVNC`, `xterm.js`, `xterm-addon-fit` | Graphical VNC display, serial terminal, and node root shell |
 | **Security & Crypto** | Node.js `crypto` & `bcryptjs` | HKDF-SHA256 + AES-256-GCM encryption, HMAC-SHA256, bcrypt |
 | **HTTP Security** | `helmet` & `express-rate-limit` | CSP, HSTS, CSRF/Origin checks, and brute-force mitigation |
 
@@ -101,83 +101,118 @@ Built on **Node.js, Express.js, EJS, SQLite (`better-sqlite3`), and Socket.IO** 
 | Requirement | Minimum | Recommended |
 |---|---|---|
 | **Operating System** | Ubuntu 22.04 / 24.04, Debian 12 / 13 | Ubuntu 24.04 LTS or Debian 12 |
-| **Node.js** | Node.js 22 | Node.js 24 |
+| **Node.js** | Node.js 20.x LTS | Node.js 22.x LTS |
 | **Memory (RAM)** | 512 MB | 1 GB or more |
 | **Disk Space** | 1 GB free | 5 GB free (for logs and backups) |
-| **Proxmox VE** | Optional for LXD-only setups | Proxmox VE 8.x / 9.x |
-| **Network** | HTTPS for LXD agents or Proxmox port `8006` | Low-latency private network / VPN |
+| **Proxmox VE** | Proxmox VE 7.4+ | Proxmox VE 8.x / 9.x |
+| **Network** | Network route to Proxmox port `8006` | Low-latency private network / VPN |
 
 ---
 
-## Installation and setup
+## 📥 Installation & Setup
 
-Use Node.js 22 or 24 with npm. On Debian or Ubuntu install the SQLite build prerequisites with `sudo apt install -y git python3 build-essential`. Check `node -v` and `npm -v` before continuing. Run the panel as a regular user.
-
-Clone the repository or open the project directory if you already downloaded it.
-
+### Step 1 — Update Server & Install Prerequisites
 ```bash
-git clone https://github.com/Tajinder002/Vps-Panel-.git vps-panel
-cd vps-panel
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y git curl wget openssl ca-certificates build-essential python3
 ```
 
-### First run
-
+### Step 2 — Install Node.js (v20 or v22 LTS)
 ```bash
-npm ci
-npm run setup
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+node -v && npm -v
+```
+
+### Step 3 — Clone the Repository
+```bash
+git clone https://github.com/Tajinder002/Vps-Panel-.git
+cd alpm
+```
+
+### Step 4 — Install Dependencies
+```bash
+npm install
+```
+
+### Step 5 — Configure Environment Variables
+Copy the template configuration:
+```bash
+cp .env.example .env
+```
+
+Generate two secure 64-character hexadecimal keys:
+```bash
+openssl rand -hex 32
+openssl rand -hex 32
+```
+
+Edit your `.env` file:
+```bash
+nano .env
+```
+
+Set the values:
+```env
+PORT=3000
+HOST=0.0.0.0
+NODE_ENV=production
+
+DB_PATH=./data/atyro.sqlite
+
+# Paste the generated 64-character secrets below
+SESSION_SECRET=YOUR_FIRST_64_CHAR_HEX_SECRET
+ENCRYPTION_KEY=YOUR_SECOND_DIFFERENT_64_CHAR_HEX_SECRET
+
+COOKIE_SECURE=false
+TRUST_PROXY=0
+
+# Discord Bot & 2FA Configuration (Optional but recommended)
+DISCORD_BOT_TOKEN=YOUR_DISCORD_BOT_TOKEN
+DISCORD_CLIENT_ID=YOUR_DISCORD_CLIENT_ID
+DISCORD_CLIENT_SECRET=YOUR_DISCORD_CLIENT_SECRET
+DISCORD_REDIRECT_URI=http://YOUR_SERVER_IP:3000/api/auth/discord/callback
+DISCORD_2FA_ENABLED=true
+```
+
+> [!IMPORTANT]
+> **Keep your `ENCRYPTION_KEY` backed up securely!** Stored Proxmox API credentials and API keys are encrypted using this key. Losing it will prevent previously saved credentials from being decrypted.
+
+### Step 6 — Start the Application
+Run directly:
+```bash
 npm start
 ```
 
-Run `npm run setup` directly without copying the template. It creates `.env` and generates both keys. Press Enter for localhost on port 3000.
-
-To skip the menu, change `SETUP_MODE=ask` near the top of `.env.example` to `direct`, `proxy` or `local`. Change `PORT=3000` there if needed. The wizard sets the three connection values below automatically. Command-line options take priority over template defaults.
-
-| Setting | 1. Direct VPS IP | 2. HTTPS reverse proxy on same host | 3. Localhost |
-|---|---|---|---|
-| HOST | `0.0.0.0` | `127.0.0.1` | `127.0.0.1` |
-| PORT | `3000` | `3000` | `3000` |
-| COOKIE_SECURE | `auto` | `true` | `auto` |
-| TRUST_PROXY | `0` | `1` | `0` |
-| SESSION_SECRET | Automatic | Automatic | Automatic |
-| ENCRYPTION_KEY | Automatic | Automatic | Automatic |
-
-1. **Direct VPS IP** listens on all IPv4 interfaces. Keep access restricted to trusted networks. Use `http://VPS_IP:3000` for private testing. HTTP traffic is unencrypted.
-2. **HTTPS proxy** is recommended for public access and Normal Nodes. Enter an optional domain such as `panel.example.com` to set the Discord callback. Configure DNS, TLS and WebSocket forwarding separately. Point one trusted proxy at `http://127.0.0.1:3000` and access the panel through your HTTPS domain.
-3. **Localhost** uses `http://127.0.0.1:3000`. For a remote VPS, open a second terminal on your computer and run `ssh -L 3000:127.0.0.1:3000 USER@VPS_IP`.
-
-Replace 3000 with your chosen port where applicable. Keep setup private until the first administrator exists. If prompted in the terminal, create the administrator there and open `/login`. Otherwise open `/setup` at your panel address.
-
-For unattended installation, choose one command in place of `npm run setup`. Without a terminal or explicit mode the default is localhost.
-
+Or run in background with PM2:
 ```bash
-npm run setup -- --mode direct
-npm run setup -- --mode proxy --domain panel.example.com
-npm run setup -- --mode local --port 3000
+npm install -g pm2
+pm2 start app.js --name alpm
+pm2 save
+pm2 startup
 ```
 
-Back up `.env` with your database. Setup preserves existing files. To change an existing installation, edit only the connection settings using the table, keep both secrets unchanged and restart the panel.
+### Step 7 — Access the Dashboard
+Open your web browser and navigate to:
+```text
+http://YOUR_SERVER_IP:3000
+```
+On your first visit, the panel will prompt you to complete initial administrator setup.
 
-### Connect a node
-
-Keep one panel process running. See [Normal Nodes](NORMAL-NODES.md) for proxy headers and agent installation. In **Admin → Nodes → Add node**, choose **Normal Node** for LXD or **Proxmox VE** for a Proxmox host.
-
-### Existing installations
-
-Stop the panel and back up the application, database, uploads, setup lock and original `.env`. Apply the code changes, run `npm ci` and restart using your existing process manager. Do not regenerate the encryption key. Update each Normal Node agent using **View Details → New installation command** after active jobs finish.
-
+---
 
 ## ⚙️ Environment Variables Reference
 
 | Variable | Required | Default | Description |
 |---|:---:|---|---|
 | `PORT` | No | `3000` | The TCP port ALPM listens on. |
-| `HOST` | No | `127.0.0.1` | Network interface to bind (`0.0.0.0` for all interfaces, `127.0.0.1` for localhost). |
+| `HOST` | No | `0.0.0.0` | Network interface to bind (`0.0.0.0` for all interfaces, `127.0.0.1` for localhost). |
 | `NODE_ENV` | No | `production` | Set to `production` or `development`. |
 | `DB_PATH` | No | `./data/atyro.sqlite` | File path to the SQLite database. |
 | `SESSION_SECRET` | **Yes** | — | Cryptographic secret used to sign session cookies and OAuth state tokens (min. 32 chars). |
 | `ENCRYPTION_KEY` | **Yes** | — | AES-256-GCM master key used to encrypt Proxmox token secrets and API keys at rest. |
-| `COOKIE_SECURE` | No | `auto` | Set to `true` when serving over HTTPS/TLS so session cookies require HTTPS. |
-| `TRUST_PROXY` | No | `0` | Use the number of trusted proxy hops. |
+| `COOKIE_SECURE` | No | `false` | Set to `true` when serving over HTTPS/TLS so session cookies require HTTPS. |
+| `TRUST_PROXY` | No | `0` | Set to `1` (or your proxy IP) when behind Nginx, Caddy, or Cloudflare. |
 | `DISCORD_BOT_TOKEN` | No | — | Discord Bot Token from Discord Developer Portal for sending 2FA OTP DMs. |
 | `DISCORD_CLIENT_ID` | No | — | OAuth2 Client ID from Discord Developer Portal. |
 | `DISCORD_CLIENT_SECRET` | No | — | OAuth2 Client Secret from Discord Developer Portal. |
@@ -201,10 +236,10 @@ To enable Discord 2FA and OAuth2 linking:
    - Copy your **Client ID** (`DISCORD_CLIENT_ID`) and **Client Secret** (`DISCORD_CLIENT_SECRET`).
    - Under **Redirects**, add your callback URL:
      ```text
-     https://panel.example.com/api/auth/discord/callback
+     http://YOUR_SERVER_IP:3000/api/auth/discord/callback
      ```
      *(If using a custom domain with SSL: `https://panel.yourdomain.com/api/auth/discord/callback`)*
-4. Set the credentials and exact callback URL in `.env`, set `DISCORD_2FA_ENABLED=true`, then restart the panel.
+4. Paste the credentials into your `.env` file and restart the panel (`pm2 restart alpm`).
 5. Verify connectivity under **Admin** &rarr; **Settings** or test with `GET /api/admin/security/discord-bot-status`.
 
 ---
