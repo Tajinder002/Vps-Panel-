@@ -213,6 +213,38 @@ On your first visit, the panel will prompt you to complete initial administrator
 
 ---
 
+## Cloudflare Tunnel
+
+For Ubuntu or Debian with curl installed. If the tunnel service is already configured, skip to step 3.
+
+### 1. Install cloudflared
+
+```bash
+sudo mkdir -p /usr/share/keyrings && curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null && echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list && sudo apt update && sudo apt install cloudflared -y
+```
+
+### 2. Register the tunnel service
+
+In the [Cloudflare dashboard](https://dash.cloudflare.com/), open **Networking → Tunnels** and select or create a tunnel. Replace `YOUR_TUNNEL_TOKEN` in your VPS terminal only. Keep the token private.
+
+```bash
+sudo cloudflared service install YOUR_TUNNEL_TOKEN
+```
+
+### 3. Start the service and enable it on boot
+
+```bash
+sudo systemctl enable --now cloudflared
+```
+
+### 4. Check the service
+
+```bash
+sudo systemctl status cloudflared --no-pager
+```
+
+Check for `active (running)` locally and **Healthy** in Cloudflare.
+
 ## ⚙️ Environment Variables Reference
 
 | Variable | Required | Default | Description |
