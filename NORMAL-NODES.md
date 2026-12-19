@@ -16,49 +16,6 @@ Choose **2. HTTPS reverse proxy on this host** for public Normal Node enrollment
 
 **Existing installation** — Stop the panel and back up the whole directory including .env, the SQLite data directory, uploads and setup lock. Install the new application files and run npm ci. Keep the original DB_PATH, data, SESSION_SECRET and ENCRYPTION_KEY. Startup adds columns to nodes, servers and vm_templates plus a normal_keys table and index. Existing nodes default to pve. For rollback stop the panel and restore your backup together with the previous code. Do not overwrite your existing .env.
 
-## Install Snap and LXD
-
-Run these commands on the Ubuntu or Debian VPS that will host containers. If you are already logged in as root, omit `sudo`.
-
-**Using this panel?** Skip manual installation and go to [Connect a Linux host](#connect-a-linux-host). The one-command installer installs Snap and LXD when needed and configures storage and networking. If you prefer to install the packages yourself, follow steps 1–3, then run the panel's connection command.
-
-### 1. Install Snap
-
-```bash
-sudo apt update
-sudo apt install -y snapd
-sudo systemctl enable --now snapd.socket
-sudo snap wait system seed.loaded
-```
-
-### 2. Install LXD on a fresh host
-
-If LXD is already installed, skip the install command and verify the existing version. The panel installer uses the 5.21 stable channel.
-
-```bash
-sudo snap install lxd --channel=5.21/stable
-```
-
-### 3. Verify installation
-
-If the shell reports `command not found`, the first line adds Snap commands to the current shell. You can also sign out and back in.
-
-```bash
-export PATH="/snap/bin:$PATH"
-snap version
-lxd --version
-lxc --version
-sudo timeout 120 /snap/bin/lxd waitready
-```
-
-### 4. Initialize a standalone host only
-
-**Skip this step for a panel-managed Normal Node.** For a fresh standalone installation, run the interactive wizard and choose storage and networking for your host.
-
-```bash
-sudo /snap/bin/lxd init
-```
-
 ## Connect a Linux host
 
 1. Open **Admin → Nodes → Add node → Normal Node** over HTTPS. Give it a name and optional location, country code and allocation ceilings. Zero uses reported physical capacity. Leave space for the host.
