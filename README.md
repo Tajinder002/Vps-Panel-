@@ -245,6 +245,35 @@ sudo systemctl status cloudflared --no-pager
 
 Check for `active (running)` locally and **Healthy** in Cloudflare.
 
+### Fix a missing Cloudflare token file
+
+Use these steps only if the service reports `Failed to read token file: open /etc/cloudflared/token: no such file or directory`. Run both blocks in Bash as root. In Cloudflare, open **Networking → Tunnels**, select your existing tunnel and choose **Add a replica**. Copy only the token starting with `eyJ`. Paste it at the hidden prompt.
+
+**Restore the missing token file**
+
+```bash
+(
+  set -e
+  set +x
+  set -C
+  umask 077
+  mkdir -p /etc/cloudflared
+  read -rsp "Paste Cloudflare token: " TOKEN </dev/tty
+  echo
+  [[ "$TOKEN" == eyJ* && "$TOKEN" != *[[:space:]]* ]] || { echo "Expected the token only."; exit 1; }
+  printf '%s' "$TOKEN" > /etc/cloudflared/token
+  unset TOKEN
+)
+```
+
+**Restart and enable Cloudflare** after the file is saved successfully.
+
+```bash
+systemctl daemon-reload && systemctl enable cloudflared && systemctl restart cloudflared
+```
+
+Repeat step 4 to verify the connection.
+
 ## ⚙️ Environment Variables Reference
 
 | Variable | Required | Default | Description |
