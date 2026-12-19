@@ -109,6 +109,18 @@ Built on **Node.js, Express.js, EJS, SQLite (`better-sqlite3`), and Socket.IO** 
 
 ---
 
+## Install Snap and LXD only (Ubuntu or Debian)
+
+```bash
+sudo apt update && sudo apt install -y snapd && sudo systemctl enable --now snapd.socket && sudo snap wait system seed.loaded && sudo snap install lxd --channel=5.21/stable && export PATH="$PATH:/snap/bin"
+```
+
+**Optional for a fresh standalone host.** Run the interactive LXD setup wizard below. Skip this step if you plan to use the panel’s Normal Node installer.
+
+```bash
+sudo /snap/bin/lxd init
+```
+
 ## 📥 Installation & Setup
 
 ### Step 1 — Update Server & Install Prerequisites
