@@ -213,6 +213,93 @@ On your first visit, the panel will prompt you to complete initial administrator
 
 ---
 
+## Cloudflare Tunnel with HTTP/2
+
+Run these commands in Bash as root on Debian or Ubuntu with systemd and curl. Keep independent terminal access during setup. Steps 1–4 install and enable the service. Step 5 requires a private token to activate the tunnel.
+
+### 1. Inspect the host
+
+Missing units or a missing command are expected before installation.
+
+```bash
+cloudflared --version
+systemctl list-unit-files 'cloudflared*' --no-pager
+ls -l /etc/cloudflared/
+systemctl is-active cloudflared
+apt-cache policy cloudflared
+ls /etc/apt/sources.list.d/
+ls -l /etc/systemd/system/cloudflared*
+uname -m
+curl -fsS --max-time 6 https://pkg.cloudflare.com/cloudflare-main.gpg -o /dev/null && \
+  echo reachable
+```
+
+### 2. Install the official Cloudflare package
+
+```bash
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg && \
+  chmod 644 /usr/share/keyrings/cloudflare-main.gpg && \
+  echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' > /etc/apt/sources.list.d/cloudflared.list && \
+  apt-get update -o Dir::Etc::sourcelist=sources.list.d/cloudflared.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 && \
+  apt-get install -y cloudflared
+```
+
+### 3. Verify installation and check the panel
+
+```bash
+cloudflared --version
+cloudflared service install --help | head -18
+systemctl list-unit-files 'cloudflared*' --no-pager
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
+```
+
+Use your configured panel port if different. A connection refusal means you should check the panel process and listening address separately.
+
+### 4. Configure the systemd service
+
+Run this command only if a leftover update timer is present. Keep cloudflared updated through APT.
+
+```bash
+systemctl disable --now cloudflared-update.timer
+```
+
+The next block replaces the cloudflared service file. Back up any existing custom unit first. It enables startup on boot, selects HTTP/2 and allows 120 seconds for startup.
+
+```bash
+install -d -m 700 /etc/cloudflared && \
+  printf '%s\n' \
+    '[Unit]' \
+    'Description=Cloudflare Tunnel' \
+    'After=network-online.target' \
+    'Wants=network-online.target' \
+    '[Service]' \
+    'Type=notify' \
+    'TimeoutStartSec=120' \
+    'ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --protocol http2 run --token-file /etc/cloudflared/token' \
+    'Restart=on-failure' \
+    'RestartSec=10' \
+    '[Install]' \
+    'WantedBy=multi-user.target' > /etc/systemd/system/cloudflared.service && \
+  systemctl daemon-reload && \
+  systemctl enable cloudflared
+```
+
+### 5. Enter the token privately and start the tunnel
+
+Use a private terminal. Rotate any exposed token in the Cloudflare dashboard and disconnect old replicas first. Paste only the new token at the hidden prompt. This writes the token file and restarts the service. Never commit a token or post it in chat.
+
+```bash
+(umask 077; read -rsp 'Paste NEW Cloudflare token here, then Enter: ' TOKEN && \
+  echo && \
+  [[ "$TOKEN" == eyJ* && \
+  "$TOKEN" != *[[:space:]]* ]] && \
+  printf '%s' "$TOKEN" > /etc/cloudflared/token && \
+  systemctl restart cloudflared && \
+  systemctl is-active cloudflared)
+```
+
+Check for `active` locally and **Healthy** in Cloudflare. Configure the published application to point to the panel's local HTTP address.
+
 ## ⚙️ Environment Variables Reference
 
 | Variable | Required | Default | Description |
