@@ -253,38 +253,93 @@ const Normal = (() => {
     await update();
   }
   function shell(type, id) {
+    const host = type === "node";
     showModal(
-      heading(type === "node" ? "Host terminal · root" : "Container terminal") +
-        '<div id="normalTerm" style="overflow:auto;background:#10131a"></div>',
-      "wide",
+      heading(host ? "Host terminal · root" : "Container terminal") +
+      `<section id="normalShell" style="background:#09111e;color:#dce7fa;border:1px solid #283951;border-radius:14px;overflow:auto;max-height:76dvh">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px;background:#111e30;border-bottom:1px solid #283951">
+          <strong role="status" id="shellState" style="margin-right:auto;color:#ffd080">● Connecting</strong>
+          ${btn("Clear","shellClear")}${btn("Reconnect","shellRetry")}
+          <button class="btn primary" id="shellShare" type="button" disabled>Start SSHX</button>
+        </div>
+        <div id="shellViewport" style="overflow:auto;padding:14px 0;outline:none">
+          <div id="normalTerm" style="margin:auto"></div>
+        </div>
+        <div style="padding:10px 14px;border-top:1px solid #283951;color:#adc1dc;font-size:13px">
+          80 × 24 &nbsp; · &nbsp; Run SSHX at a shell prompt. Ctrl+C stops sharing.
+          <a href="https://sshx.io/" target="_blank" rel="noopener noreferrer" style="color:#83ccff">Install SSHX</a>
+        </div>
+      </section>`, "wide",
     );
+    const el = $("#normalTerm"), view = $("#shellViewport");
+    const state = $("#shellState"), share = $("#shellShare"), retry = $("#shellRetry");
     const t = new Terminal({
-      cols: 80,
-      rows: 24,
-      fontSize: 13,
-      theme: { background: "#10131a" },
+      cols: 80, rows: 24, fontSize: 14, lineHeight: 1.22,
+      fontFamily: 'Consolas, "Liberation Mono", monospace',
+      cursorBlink: true, scrollback: 5000,
+      theme: { background: "#09111e", foreground: "#dce7fa", cursor: "#65edd2",
+        selectionBackground: "#355581", green: "#67e4af", blue: "#81baff", red: "#ff858f" },
     });
-    t.open($("#normalTerm"));
-    const ws = new WebSocket(
-      (location.protocol === "https:" ? "wss://" : "ws://") +
-        location.host +
-        "/ws/normal/" +
-        type +
-        "/" +
-        id,
-    );
-    ws.binaryType = "arraybuffer";
-    ws.onmessage = (e) => t.write(new Uint8Array(e.data));
-    ws.onopen = () => t.focus();
-    ws.onclose = () =>
-      t.writeln("\r\nSession closed. Check node and server status.");
-    t.onData((d) => {
-      if (ws.readyState === 1) ws.send(d);
+    t.open(el);
+    // Match the agent's fixed PTY geometry. Scroll on very narrow screens.
+    function fit() {
+      const available = view.clientWidth - 28;
+      if (available <= 0) return;
+      let size = 16;
+      t.options.fontSize = size;
+      const width = () => el.querySelector(".xterm-screen").offsetWidth + 18;
+      while (width() > available && size > 11) t.options.fontSize = --size;
+      el.style.width = width() + "px";
+    }
+    let lastWidth;
+    const observer = new ResizeObserver(() => {
+      if (lastWidth === view.clientWidth) return;
+      lastWidth = view.clientWidth;
+      fit();
     });
+    observer.observe(view);
+    fit();
+    let ws;
+    function connect() {
+      retry.disabled = share.disabled = true;
+      state.textContent = "● Connecting";
+      state.style.color = "#ffd080";
+      const socket = ws = new WebSocket(
+        (location.protocol === "https:" ? "wss://" : "ws://") +
+        location.host + "/ws/normal/" + type + "/" + id);
+      socket.binaryType = "arraybuffer";
+      socket.onmessage = e => t.write(new Uint8Array(e.data));
+      socket.onopen = () => {
+        state.textContent = "● Connected";
+        state.style.color = "#67e4af";
+        share.disabled = false;
+        t.focus();
+      };
+      socket.onclose = () => {
+        state.textContent = "● Disconnected";
+        state.style.color = "#ff858f";
+        share.disabled = true;
+        retry.disabled = false;
+      };
+    }
+    retry.onclick = () => { t.reset(); connect(); };
+    $("#shellClear").onclick = () => { t.clear(); t.focus(); };
+    share.onclick = () => {
+      if (!window.confirm("Start SSHX at the current shell prompt? Anyone with the link can control this " +
+        (host ? "host as root" : "container") + ". Only continue at an empty prompt.")) return;
+      if (ws.readyState === 1) {
+        ws.send("if command -v sshx >/dev/null 2>&1; then sshx; else echo 'Install SSHX using the link below first.'; fi\r");
+        t.focus();
+      }
+    };
+    t.onData(d => { if (ws.readyState === 1) ws.send(d); });
     window._activeConsoleCleanup = () => {
+      observer.disconnect();
+      ws.onmessage = ws.onopen = ws.onclose = null;
       ws.close();
       t.dispose();
     };
+    connect();
   }
   async function deploy(c, pve, target) {
     const nodes = (await api("/admin/nodes")).nodes.filter((n) => n.enabled);
