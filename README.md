@@ -213,14 +213,6 @@ On your first visit, the panel will prompt you to complete initial administrator
 
 ---
 
-## Cloudflare installer
-
-Optional for Cloudflare Tunnel on Debian or Ubuntu. Review the [third-party installer](https://github.com/hopingboyz/linux/blob/main/cloudflare-installer.sh) before running it as root in Bash. It prompts for the tunnel protocol and token, replaces the local `cloudflared` service configuration and restarts the service.
-
-```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hopingboyz/linux/main/cloudflare-installer.sh)
-```
-
 ## ⚙️ Environment Variables Reference
 
 | Variable | Required | Default | Description |
