@@ -139,7 +139,7 @@ node -v && npm -v
 ### Step 3 — Clone the Repository
 ```bash
 git clone https://github.com/Tajinder002/Vps-Panel-.git
-cd alpm
+cd Vps-Panel- 
 ```
 
 ### Step 4 — Install Dependencies
