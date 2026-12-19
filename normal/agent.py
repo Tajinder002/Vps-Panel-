@@ -1,6 +1,7 @@
 """ALPM outbound Linux agent. Only instances marked with user.alpm are managed."""
 
 import uuid
+import fcntl, struct, termios
 import asyncio, base64, json, os, platform, pty, re, signal, subprocess, time
 from pathlib import Path
 import psutil
@@ -425,16 +426,22 @@ async def terminal(ws, m):
     if m.get("end"):
         return close_shell(key)
     if m.get("open"):
-        args = ["/bin/bash", "-l"]
+        args = ["/bin/bash", "-il"]
         if m["vmid"]:
             n = instance(m["vmid"])
             await asyncio.to_thread(managed, n)
-            args = ["lxc", "exec", n, "--mode=interactive", "--", "/bin/sh", "-l"]
+            args = [
+                "lxc", "exec", n, "--mode=interactive", "--env", "TERM=xterm-256color",
+                "--env", "HOME=/root", "--", "/bin/sh", "-c",
+                'cd /root || cd /; '
+                'if [ -x /bin/bash ]; then exec /bin/bash -il; fi; exec /bin/sh -il',
+            ]
         pid, fd = pty.fork()
         if not pid:
             os.environ["TERM"] = "xterm-256color"
-            os.chdir("/root")
             try:
+                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+                os.chdir("/root")
                 os.execvp(args[0], args)
             except OSError:
                 os._exit(127)
