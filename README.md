@@ -131,7 +131,7 @@ sudo apt install -y git curl wget openssl ca-certificates build-essential python
 
 ### Step 2 — Install Node.js (v20 or v22 LTS)
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs
 node -v && npm -v
 ```
