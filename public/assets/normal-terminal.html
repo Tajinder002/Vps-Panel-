@@ -79,6 +79,10 @@ a{color:#83ccff}#shellState{margin-right:auto}
         if (response.status === 401 || response.status === 403) socket.close(4001, "Sign in again");
       } catch { /* The transport may be temporarily offline. */ }
     }
+    // An empty text frame carries no keystrokes to the shell.
+    const keepalive = setInterval(() => {
+      if (!leaving && ws?.readyState === 1 && !ws.bufferedAmount) ws.send("");
+    }, 20000);
     const refreshTimer = setInterval(refreshLogin, 300000);
     document.addEventListener("visibilitychange", refreshLogin);
     function connect() {
@@ -114,7 +118,7 @@ a{color:#83ccff}#shellState{margin-right:auto}
             connect();
           }, delay * 1000);
         } else {
-          state.textContent = code === 1000 ? "Shell exited" : "Disconnected · Check login and VPS status.";
+          state.textContent = [1000,1005].includes(code) ? "Shell exited" : "Disconnected · Check login and VPS status.";
         }
       };
     }
@@ -124,6 +128,7 @@ a{color:#83ccff}#shellState{margin-right:auto}
     window.addEventListener("pagehide", () => {
       leaving = true;
       clearTimeout(reconnectTimer);
+      clearInterval(keepalive);
       clearInterval(refreshTimer);
       document.removeEventListener("visibilitychange", refreshLogin);
       observer.disconnect();
