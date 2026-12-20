@@ -6,7 +6,7 @@
   async function api(path,body,method=body?"POST":"GET"){
     const r=await fetch("/api"+path,{method,headers:{"Content-Type":"application/json","x-csrf-token":csrf},body:body?JSON.stringify(body):undefined});
     const x=await r.json();
-    if(!r.ok||x.error)throw Error(x.error||"Request failed.");
+    if(!r.ok||(x.error&&!x.config))throw Error(x.error||"Request failed.");
     return x;
   }
   const post=(op,data={})=>api(endpoint,{op,...data});
@@ -34,8 +34,11 @@
   }
   function render(x,initial=false){
     $("state").textContent=x.connected?"Online":x.config.enabled?"Connecting or offline":"Disabled";
-    $("health").textContent=x.error||(x.configured?"Bot token detected.":"Bot token missing. Save it in .env and restart the panel.");
+    $("health").textContent=x.error||(x.configured?"Bot token detected.":"Paste a token to get started.");
     if(initial){
+      $("inspect").disabled=false;
+      if(x.configured)$("botKey").placeholder="Token saved · leave blank to reuse";
+      $("panelUrl").value=x.config.url||(location.protocol==="https:"?location.origin:"");
       form.hidden=false;
       for(const key of ["enabled","dms"])form.elements[key].checked=x.config[key];
       for(const [group,fields] of Object.entries(groups))for(const [key,title] of Object.entries(fields))
@@ -60,6 +63,60 @@
       $("queue").append(line);
     }
   }
+  const secret=$("botKey"),list=$("guildList"),feedback=$("feedback");
+  $("showKey").onclick=()=>{
+    secret.type=secret.type==="password"?"text":"password";
+    $("showKey").textContent=secret.type==="password"?"Show":"Hide";
+  };
+  secret.oninput=()=>{$("setup").hidden=true;feedback.textContent="";};
+  let poll;
+  async function setup(connect){
+    clearInterval(poll);
+    const buttons=["inspect","refreshGuilds","connect"].map($);
+    buttons.forEach(b=>b.disabled=true);
+    secret.disabled=true;
+    secret.type="password";$("showKey").textContent="Show";
+    feedback.textContent=connect?"Connecting…":"Checking Discord…";
+    try{
+      const botToken=secret.value.trim();
+      if(!connect){
+        const data=await post("inspect",{botToken});
+        $("botName").textContent=data.name;
+        $("invite").href="https://discord.com/oauth2/authorize?client_id="+data.id+"&scope=bot%20applications.commands&permissions=0";
+        const selected=list.value||form.elements.guild.value;
+        list.replaceChildren(new Option("Choose a server",""));
+        for(const g of data.guilds)list.add(new Option(g.name+" · "+g.id,g.id));
+        list.value=data.guilds.some(g=>g.id===selected)?selected:data.guilds.length===1?data.guilds[0].id:"";
+        $("setup").hidden=false;
+        feedback.textContent=data.guilds.length?"Bot verified. Choose the server to connect.":"Invite the bot to your server first.";
+      }else{
+        if(!list.value)throw Error("Select a Discord server first.");
+        const url=$("panelUrl").value.trim();
+        if(!url.startsWith("https://"))throw Error("Enter the public HTTPS address of your panel.");
+        const result=await post("connect",{botToken,guild:list.value,url});
+        secret.value="";secret.placeholder="Token saved · leave blank to reuse";
+        form.elements.guild.value=result.config.guild;
+        form.elements.url.value=result.config.url;
+        form.elements.enabled.checked=true;
+        render(result);
+        feedback.textContent="Saved. Waiting for Discord…";
+        let checks=0;
+        poll=setInterval(async()=>{
+          try{
+            const status=await api(endpoint);
+            render(status);
+            if(status.error||status.connected||++checks>=10){
+              clearInterval(poll);
+              feedback.textContent=status.error||(status.connected?"Connected to Discord.":"Still connecting. Refresh status under Connection tools.");
+            }
+          }catch(e){clearInterval(poll);feedback.textContent=e.message;}
+        },2000);
+      }
+    }catch(e){feedback.textContent=e.message;}
+    finally{buttons.forEach(b=>b.disabled=false);secret.disabled=false;}
+  }
+  $("inspect").onclick=$("refreshGuilds").onclick=()=>setup(false);
+  $("connect").onclick=()=>setup(true);
   form.onsubmit=e=>{
     e.preventDefault();
     perform($("save"),async()=>{
