@@ -20,6 +20,8 @@
   function field(parent,key,title,value,checked){
     const label=document.createElement("label"),input=document.createElement("input");
     input.name=key;input.value=value;
+    if(key==="guild")input.readOnly=true;
+    if(key==="color")input.type="color";
     if(checked!==undefined){input.type="checkbox";input.checked=checked;label.append(input,title);}
     else{
       if(numbers.includes(key)){input.type="number";input.min=1;input.max=100;input.required=true;}
@@ -34,7 +36,10 @@
   }
   function render(x,initial=false){
     $("state").textContent=x.connected?"Online":x.config.enabled?"Connecting or offline":"Disabled";
-    $("health").textContent=x.error||(x.configured?"Bot token detected.":"Paste a token to get started.");
+    current=x;
+    $("state").dataset.online=String(x.connected);
+    $("health").textContent=x.error||"";
+    $("count").textContent="("+x.requests.length+")";
     if(initial){
       $("inspect").disabled=false;
       if(x.configured)$("botKey").placeholder="Token saved · leave blank to reuse";
@@ -64,83 +69,123 @@
     }
   }
   const secret=$("botKey"),list=$("guildList"),feedback=$("feedback");
+  let current, botName="",busy=false,invited=false,poll;
+  function step(n){
+    feedback.textContent="";
+    ["first","second","third"].forEach((id,i)=>$(id).hidden=i!==n);
+    document.querySelectorAll("nav span").forEach((el,i)=>el.className=i<n?"done":i===n?"active":"");
+    $("wizard").hidden=false;
+    $("manage").hidden=$("connected").hidden=true;
+  }
+  function home(){
+    secret.value="";
+    secret.type="password";$("showKey").textContent="Show";
+    $("wizard").hidden=true;
+    $("manage").hidden=$("connected").hidden=false;
+    $("headline").textContent=current.connected?"Bot connected":current.config.enabled?"Connection status":"Bot paused";
+    $("where").textContent=(botName?botName+" · ":"")+"Server "+(list.selectedOptions[0]?.textContent||current.config.guild);
+  }
+  async function loadChoices(guild){
+    const fields=form.elements;
+    try{
+      const data=await post("options",{guild,botToken:""});
+      if(current.config.guild!==guild)return;
+      for(const group of ["channels","roles"])for(const key of Object.keys(groups[group])){
+        const channel=group==="channels";
+        if(!channel&&!key.endsWith("Role"))continue;
+        const old=fields[key],select=document.createElement("select");
+        select.name=key;
+        select.add(new Option(channel?"Off":"No role selected",""));
+        for(const item of channel?data.channels:data.roles)
+          select.add(new Option((channel?"#":"@")+item.name,item.id));
+        if(old.value&&![...select.options].some(o=>o.value===old.value))
+          select.add(new Option("Saved ID "+old.value,old.value));
+        select.value=old.value;
+        old.replaceWith(select);
+      }
+    }catch{$("message").textContent="Could not load role and channel names. Your saved settings are unchanged.";}
+  }
+  function watch(){
+    clearInterval(poll);
+    let left=12;
+    poll=setInterval(async()=>{
+      try{
+        const x=await api(endpoint);
+        if(!$("wizard").hidden)return clearInterval(poll);
+        render(x);home();
+        if(x.connected||x.error||!--left)clearInterval(poll);
+      }catch(e){clearInterval(poll);$("health").textContent=e.message;}
+    },2500);
+  }
   $("showKey").onclick=()=>{
     secret.type=secret.type==="password"?"text":"password";
     $("showKey").textContent=secret.type==="password"?"Show":"Hide";
   };
-  secret.oninput=()=>{$("setup").hidden=true;feedback.textContent="";};
-  let poll;
-  async function options(){
-    const guild=list.value;
-    const fill=(id,items,label,selected)=>{
-      const field=$(id);
-      field.replaceChildren(new Option(label,""));
-      for(const x of items)field.add(new Option(x.name,x.id));
-      if(items.some(x=>x.id===selected))field.value=selected;
-    };
-    if(!guild)return;
-    const data=await post("options",{botToken:secret.value.trim(),guild});
-    if(list.value!==guild)return;
-    fill("adminPick",data.roles,"Linked administrators",form.elements.adminRole.value);
-    fill("logPick",data.channels,"Off",form.elements.logs.value);
-  }
-  list.onchange=async()=>{
-    $("connect").disabled=true;
-    try{await options();$("connect").disabled=false;}catch(e){feedback.textContent=e.message;}
+  $("change").onclick=()=>{clearInterval(poll);$("cancel").hidden=false;step(0);};
+  $("cancel").onclick=()=>{botName="";list.replaceChildren();home();};
+  $("back").onclick=()=>{invited=false;step(0);};
+  $("prev").onclick=()=>step(1);
+  $("invite").onclick=()=>{invited=true;};
+  window.addEventListener("focus",()=>{
+    if(invited&&!$("second").hidden&&!busy){invited=false;inspect();}
+  });
+  list.onchange=()=>{$("next").disabled=!list.value;};
+  $("next").onclick=()=>{
+    if(!list.value)return;
+    $("summaryBot").textContent=botName+" → "+list.selectedOptions[0].textContent;
+    $("address").open=!$("panelUrl").value;
+    step(2);
   };
-  async function setup(connect){
-    clearInterval(poll);
-    const buttons=["inspect","refreshGuilds","connect"].map($);
-    buttons.forEach(b=>b.disabled=true);
-    secret.disabled=true;
+  async function processRequest(text,fn){
+    if(busy)return;
+    busy=true;
+    const controls=[...$("wizard").querySelectorAll("button,input,select")];
+    controls.forEach(x=>x.disabled=true);
+    feedback.textContent=text;
     secret.type="password";$("showKey").textContent="Show";
-    feedback.textContent=connect?"Connecting…":"Checking Discord…";
-    try{
-      const botToken=secret.value.trim();
-      if(!connect){
-        const data=await post("inspect",{botToken});
-        $("botName").textContent=data.name;
-        $("invite").href="https://discord.com/oauth2/authorize?client_id="+data.id+"&scope=bot%20applications.commands&permissions=0";
-        const selected=list.value||form.elements.guild.value;
-        list.replaceChildren(new Option("Choose a server",""));
-        for(const g of data.guilds)list.add(new Option(g.name+" · "+g.id,g.id));
-        list.value=data.guilds.some(g=>g.id===selected)?selected:data.guilds.length===1?data.guilds[0].id:"";
-        $("setup").hidden=false;
-        $("mainId").value=form.elements.mainAdmin.value;
-        await options();
-        feedback.textContent=data.guilds.length?"Bot verified. Choose the server to connect.":"Invite the bot to your server first.";
-      }else{
-        if(!list.value)throw Error("Select a Discord server first.");
-        const url=$("panelUrl").value.trim();
-        if(!url.startsWith("https://"))throw Error("Enter the public HTTPS address of your panel.");
-        const result=await post("connect",{botToken,guild:list.value,url,mainAdmin:$("mainId").value.trim(),adminRole:$("adminPick").value,logs:$("logPick").value});
-        secret.value="";secret.placeholder="Token saved · leave blank to reuse";
-        form.elements.guild.value=result.config.guild;
-        form.elements.url.value=result.config.url;
-        for(const k of ["adminRole","logs","mainAdmin"])form.elements[k].value=result.config[k];
-        form.elements.enabled.checked=true;
-        render(result);
-        feedback.textContent="Saved. Waiting for Discord…";
-        let checks=0;
-        poll=setInterval(async()=>{
-          try{
-            const status=await api(endpoint);
-            render(status);
-            if(status.error||status.connected||++checks>=10){
-              clearInterval(poll);
-              feedback.textContent=status.error||(status.connected?"Connected to Discord.":"Still connecting. Refresh status under Connection tools.");
-            }
-          }catch(e){clearInterval(poll);feedback.textContent=e.message;}
-        },2000);
-      }
-    }catch(e){feedback.textContent=e.message;}
-    finally{buttons.forEach(b=>b.disabled=false);secret.disabled=false;}
+    try{await fn();}catch(e){feedback.textContent=e.message;}
+    finally{busy=false;controls.forEach(x=>x.disabled=false);list.onchange();}
   }
-  $("inspect").onclick=$("refreshGuilds").onclick=()=>setup(false);
-  $("connect").onclick=()=>setup(true);
+  function inspect(){
+    if(!secret.value.trim()&&!current.configured){feedback.textContent="Paste the token from the Bot tab first.";secret.focus();return;}
+    return processRequest("Checking your bot and servers…",async()=>{
+      const data=await post("inspect",{botToken:secret.value.trim()});
+      botName=data.name;
+      $("botName").textContent="Verified · "+data.name;
+      $("invite").href="https://discord.com/oauth2/authorize?client_id="+data.id+"&scope=bot%20applications.commands&permissions=0";
+      const selected=list.value||current.config.guild;
+      list.replaceChildren(new Option("Select a server",""));
+      for(const g of data.guilds)list.add(new Option(g.name,g.id));
+      const empty=!data.guilds.length;
+      $("invite").className=empty?"primary":"";
+      $("empty").hidden=!empty;
+      $("selector").hidden=$("next").hidden=empty;
+      $("pickTitle").textContent=empty?"Invite your bot":"Choose a server";
+      list.value=data.guilds.some(g=>g.id===selected)?selected:data.guilds.length===1?data.guilds[0].id:"";
+      step(1);
+    });
+  }
+  $("inspect").onclick=$("refreshGuilds").onclick=inspect;
+  secret.onkeydown=e=>{if(e.key==="Enter")inspect();};
+  $("connect").onclick=()=>processRequest("Connecting to Discord…",async()=>{
+    const url=$("panelUrl").value.trim();
+    if(!url.startsWith("https://")){
+      $("address").open=true;
+      throw Error("Enter your public HTTPS panel address.");
+    }
+    const x=await post("connect",{botToken:secret.value.trim(),guild:list.value,url});
+    render(x);
+    form.elements.guild.value=x.config.guild;
+    form.elements.url.value=x.config.url;
+    form.elements.enabled.checked=true;
+    secret.placeholder="Leave blank to use the saved token";
+    home();watch();loadChoices(x.config.guild);
+  });
   form.onsubmit=e=>{
     e.preventDefault();
     perform($("save"),async()=>{
+      const invalid=form.querySelector(":invalid");
+      if(invalid){invalid.closest("details").open=true;invalid.reportValidity();return;}
       const data=new FormData(form),config={};
       for(const fields of Object.values(groups))for(const key of Object.keys(fields)){
         const value=data.get(key).trim();
@@ -149,18 +194,25 @@
       for(const key of ["enabled","dms","backups"])config[key]=data.has(key);
       config.staff=data.getAll("staff");
       config.disabled=[...form.querySelectorAll('[name="command"]:not(:checked)')].map(el=>el.value);
-      render(await post("save",{config}));
+      render(await post("save",{config}));home();if(config.enabled)watch();
       $("message").textContent="Saved. Refresh status after the bot connects.";
     });
   };
   for(const op of ["sync","test","check"])$(op).onclick=()=>perform($(op),async()=>{
     render(await (op==="check"?api(endpoint):post(op)));
+    home();
     $("message").textContent=op==="test"?"Test sent.":op==="sync"?"Commands synchronized.":"Status refreshed.";
   });
   async function init(){
-    render(await api(endpoint),true);
+    const initial=await api(endpoint);
+    render(initial,true);
+    if(initial.configured&&initial.config.guild){
+      home();loadChoices(initial.config.guild);
+      if(initial.config.enabled&&!initial.connected)watch();
+    }else step(0);
     const token=new URLSearchParams(location.search).get("review");
     if(!token)return;
+    $("wizard").hidden=$("connected").hidden=$("manage").hidden=true;
     $("review").hidden=false;
     $("approve").disabled=true;
     const meta=await post("review",{token});
