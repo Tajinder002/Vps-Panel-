@@ -38,8 +38,25 @@ print(" ".join(k for k in ("root","eth0") if k not in devices))')
       size=$((free * pct / 100))
       if (( size > free - 5 )); then size=$((free - 5)); fi
       (( size >= 2 )) || fail "Insufficient space on /var for LXD storage"
-      echo "Creating a ${size} GiB Btrfs loop pool"
-      lxc storage create alpm btrfs "size=${size}GiB"
+      # A Btrfs subvolume shares statfs totals with its parent pool.
+      # Prefer a quota-aware dataset, then an independent ext4 filesystem.
+      local driver=${ALPM_POOL_DRIVER:-auto}
+      if [[ "$driver" == auto ]]; then
+        if [[ -d /sys/module/zfs ]] || modprobe zfs 2>/dev/null; then
+          driver=zfs
+        elif [[ -d /sys/module/dm_thin_pool ]] || modprobe dm_thin_pool 2>/dev/null; then
+          driver=lvm
+        else
+          fail "No ZFS or LVM thin support. Enable one on the host or explicitly choose ALPM_POOL_DRIVER=btrfs for shared disk reporting."
+        fi
+      fi
+      echo "Creating a ${size} GiB $driver loop pool"
+      case "$driver" in
+        zfs) lxc storage create alpm zfs "size=${size}GiB" volume.zfs.use_refquota=true ;;
+        lvm) lxc storage create alpm lvm "size=${size}GiB" lvm.use_thinpool=true volume.block.filesystem=ext4 ;;
+        btrfs) lxc storage create alpm btrfs "size=${size}GiB" ;;
+        *) fail "ALPM_POOL_DRIVER must be auto, zfs, lvm or btrfs" ;;
+      esac
       pools=alpm
     fi
     [[ "$pools" != *$'\n'* ]] || fail "Multiple storage pools. Select the default profile root pool manually."
