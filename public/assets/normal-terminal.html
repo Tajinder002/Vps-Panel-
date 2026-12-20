@@ -6,22 +6,24 @@
 <link rel="stylesheet" href="/xterm/css/xterm.css">
 <style>
 body{margin:0;background:#060d17;color:#e5efff;font:14px system-ui}
-main{max-width:1250px;margin:auto;padding:clamp(8px,3vw,42px)}
+main{box-sizing:border-box;height:100vh;height:100dvh;display:flex;flex-direction:column;padding:12px;gap:10px}
+main>p{margin:0;color:#adc1dc;font-size:12px}
+@media(max-width:670px){main{padding:6px}main>p{display:none}header h1{width:100%;font-size:15px}header button{font-size:12px;padding:7px}}
 header,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-header{margin-bottom:18px}h1{font-size:19px;margin:0 auto 0 0}
+header{margin-bottom:0}h1{font-size:19px;margin:0 auto 0 0}
 button{background:#17263c;color:inherit;font:inherit;border:1px solid #334765;border-radius:8px;padding:9px 14px;cursor:pointer}
 button:hover{border-color:#67e4af}button:disabled{opacity:.45;cursor:default}
 #shellShare{background:#74e4ce;color:#0a2230;font-weight:600}
-section{background:#09111e;border:1px solid #283951;border-radius:14px;overflow:hidden}
-#shellViewport{overflow:auto;padding:20px 0}#normalTerm{margin:auto}
-footer{border-top:1px solid #283951;padding:14px;color:#adc1dc}
+section{flex:1;min-height:140px;display:flex;flex-direction:column;background:#09111e;border:1px solid #283951;border-radius:14px;overflow:hidden}
+#shellViewport{flex:1;min-height:0;overflow:auto;padding:12px}#normalTerm{height:100%;width:100%}
+footer{border-top:1px solid #283951;padding:8px 12px;color:#adc1dc}
 a{color:#83ccff}#shellState{margin-right:auto}
 </style>
 <main>
 <header><h1>Terminal</h1><button id="shellClear">Clear</button><button id="shellRetry" disabled>Reconnect</button><button id="shellShare" disabled>Start SSHX</button></header>
 <section>
 <div id="shellViewport"><div id="normalTerm"></div></div>
-<footer><strong role="status" id="shellState">Loading terminal…</strong>80 × 24 <a href="https://sshx.io/" target="_blank" rel="noopener noreferrer">Install SSHX</a></footer>
+<footer><strong role="status" id="shellState">Loading terminal…</strong><span id="size">80 × 24</span> <a href="https://sshx.io/" target="_blank" rel="noopener noreferrer">Install SSHX</a></footer>
 </section>
 <p>Type directly in the terminal. Start SSHX only at an empty prompt. Press Ctrl+C to stop sharing.</p>
 </main>
@@ -44,7 +46,7 @@ a{color:#83ccff}#shellState{margin-right:auto}
     const el = $("#normalTerm"), view = $("#shellViewport");
     const state = $("#shellState"), share = $("#shellShare"), retry = $("#shellRetry");
     const t = new Terminal({
-      cols: 80, rows: 24, fontSize: 14, lineHeight: 1.22,
+      cols: 80, rows: 24, fontSize: innerWidth < 670 ? 13 : 16, lineHeight: 1.22,
       fontFamily: 'Consolas, "Liberation Mono", monospace',
       cursorBlink: true, scrollback: 5000,
       theme: { background: "#09111e", foreground: "#dce7fa", cursor: "#65edd2",
@@ -52,25 +54,21 @@ a{color:#83ccff}#shellState{margin-right:auto}
     });
     t.open(el);
     view.onclick = () => t.focus();
-    // Match the agent's fixed PTY geometry. Scroll on very narrow screens.
+    // Keep the existing agent's PTY geometry and fit the font to the viewport.
+    let ws;
     function fit() {
-      const available = view.clientWidth - 28;
-      if (available <= 0) return;
-      let size = Math.min(20, Math.max(12, Math.floor((innerHeight - 190) / 30)));
+      const screen = el.querySelector(".xterm-screen");
+      if (!screen || !el.clientHeight || !el.clientWidth) return;
+      let size = 18;
       t.options.fontSize = size;
-      const width = () => el.querySelector(".xterm-screen").offsetWidth + 18;
-      while (width() > available && size > 11) t.options.fontSize = --size;
-      el.style.width = width() + "px";
+      while (size > 11 && (screen.offsetWidth + 18 > el.clientWidth ||
+                            screen.offsetHeight > el.clientHeight)) {
+        t.options.fontSize = --size;
+      }
     }
-    let lastWidth;
-    const observer = new ResizeObserver(() => {
-      if (lastWidth === view.clientWidth) return;
-      lastWidth = view.clientWidth;
-      fit();
-    });
+    const observer = new ResizeObserver(fit);
     observer.observe(view);
     fit();
-    let ws;
     function connect() {
       retry.disabled = share.disabled = true;
       state.textContent = "● Connecting";
