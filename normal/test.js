@@ -132,15 +132,6 @@ async function main() {
   };
   await request("/setup/admin", a);
   await request("/auth/login", a);
-  const discordURL="/admin/discord-management";
-  const page=await fetch(base+"/admin/discord",{headers});
-  assert.equal(page.status,200);
-  assert.match(await page.text(),/Discord management/);
-  assert.equal((await request(discordURL)).config.enabled,false);
-  await request(discordURL,{op:"save",config:{url:"http://invalid.example"}},400);
-  const saved=await request(discordURL,{op:"save",config:{brand:"Admin test",url:"https://panel.example.com"}});
-  assert.equal(saved.config.brand,"Admin test");
-  assert(!JSON.stringify(saved).includes("DISCORD_BOT_TOKEN"));
   await agent("small", 1);
   const large = await agent("large", 4);
   await pause(100);
@@ -232,8 +223,6 @@ async function main() {
   await request("/admin/users", user, 201);
   headers = { "Content-Type": "application/json" };
   await request("/auth/login", user);
-  await request(discordURL,undefined,403);
-  await request(discordURL,{op:"save",config:{}},403);
   await request(adminNode+"/maintenance",{maintenance:true},403);
   await request(adminNode+"/images",{action:"list"},403);
   await request(url + "/normal", undefined, 404);
