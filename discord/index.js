@@ -31,7 +31,7 @@ function validate(data){
   for(const k of ["cpu","ram","disk"])check(Number.isInteger(c[k])&&c[k]>0&&c[k]<=100,"Thresholds must be 1–100.");
   return c;
 }
-function install({app,db,admin,auth,pageAdmin,audit,progress,active,actions,token,getNode,pve,ensure,endpoint}){
+function install({app,db,admin,auth,pageAdmin,audit,progress,active,actions,token:envToken,encrypt,decrypt,getNode,pve,ensure,endpoint}){
   const get=(sql,...a)=>db.prepare(sql).get(...a);
   const all=(sql,...a)=>db.prepare(sql).all(...a);
   const run=(sql,...a)=>db.prepare(sql).run(...a);
@@ -40,6 +40,23 @@ function install({app,db,admin,auth,pageAdmin,audit,progress,active,actions,toke
       owner INTEGER REFERENCES users(id) ON DELETE CASCADE,state TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE UNIQUE INDEX IF NOT EXISTS discord_open ON discord_renewals(server,owner) WHERE state='open'`);
   let cfg=validate(JSON.parse(get("SELECT value FROM discord_state WHERE name='settings'")?.value||"{}"));
+  function token(){
+    const secret=get("SELECT value FROM discord_state WHERE name='managementToken'")?.value;
+    if(!secret)return envToken();
+    try{return decrypt(secret);}catch{return "";}
+  }
+  async function discordGet(path,key){
+    let response;
+    try{
+      response=await fetch("https://discord.com/api/v10"+path,{
+        headers:{Authorization:"Bot "+key},redirect:"error",signal:AbortSignal.timeout(10000)
+      });
+    }catch{check(false,"Cannot reach Discord. Check the panel network and retry.");}
+    check(response.status!==401,"Invalid token. Copy the bot token from the Bot tab.");
+    check(response.status!==429,"Discord is busy. Wait a minute and retry.");
+    check(response.ok,"Cannot access this server. Invite the bot and check again.");
+    return response.json();
+  }
   let client,err="",retry,attempt=0,ready=false;
   const settings=()=>cfg;
   function problem(msg){err=msg;}
@@ -124,7 +141,7 @@ function install({app,db,admin,auth,pageAdmin,audit,progress,active,actions,toke
     previous?.destroy().catch(()=>{});
     bot.reset();reviews.reset();
     if(!cfg.enabled)return;
-    if(!token()){err="Set DISCORD_BOT_TOKEN and restart the panel.";return;}
+    if(!token()){err="Enter a bot token above and reconnect.";return;}
     const {Client,Events,GatewayIntentBits}=require("discord.js");
     const instance=client=new Client({intents:[GatewayIntentBits.Guilds],allowedMentions:{parse:[]}});
     instance.on(Events.Error,()=>problem("Discord connection error."));
@@ -161,9 +178,29 @@ function install({app,db,admin,auth,pageAdmin,audit,progress,active,actions,toke
   app.get(base,auth,admin,guard(status));
   app.post(base,auth,admin,guard(async req=>{
     const {op}=req.body;
-    if(op==="save"){
+    if(op==="inspect"||op==="connect"){
+      const supplied=req.body.botToken;
+      check(typeof supplied==="string"&&supplied.length<=512,"Invalid bot token.");
+      const key=supplied.trim()||token();
+      check(key&&/^[\w.-]+$/.test(key),"Paste your Discord bot token first.");
+      const version=attempt;
+      const botUser=await discordGet("/users/@me",key);
+      check(botUser.bot&&/^\d{17,20}$/.test(botUser.id),"Use a Discord bot token.");
+      if(op==="inspect"){
+        const guilds=await discordGet("/users/@me/guilds?limit=200",key);
+        return {id:botUser.id,name:botUser.username,guilds:guilds.map(g=>({id:g.id,name:g.name}))};
+      }
+      const next=validate({...cfg,enabled:true,guild:req.body.guild,url:req.body.url});
+      const server=await discordGet("/guilds/"+next.guild,key);
+      check(server.id===next.guild&&version===attempt,"Settings changed. Refresh and try again.");
+      db.transaction(()=>{
+        if(supplied.trim())run("INSERT OR REPLACE INTO discord_state VALUES('managementToken',?)",encrypt(key));
+        run("INSERT OR REPLACE INTO discord_state VALUES('settings',?)",JSON.stringify(next));
+      })();
+      cfg=next;connect();
+    }else if(op==="save"){
       const next=validate(req.body.config);
-      check(!next.enabled||token(),"Set DISCORD_BOT_TOKEN before enabling.");
+      check(!next.enabled||token(),"Connect a bot above first.");
       run("INSERT OR REPLACE INTO discord_state VALUES('settings',?)",JSON.stringify(next));
       cfg=next;connect();
     }else if(op==="sync"){await sync();err="";}
