@@ -323,6 +323,17 @@ def operation(op, d, progress=lambda stage: None):
                 lxc("delete", n + "/" + snapshot, timeout=900)
             except Exception as exc:
                 print("Snapshot retained:", snapshot, exc)
+    elif op in ("snapshot", "restore"):
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,29}", d["label"]):
+            raise ValueError("Invalid snapshot name")
+        label = "panel-" + d["label"]
+        if op == "snapshot":
+            lxc("snapshot", n, label, timeout=300)
+        else:
+            if read("list", n)[0]["status"] != "Stopped":
+                raise ValueError("Stop the guest before restoring")
+            lxc("snapshot", n, "recovery-" + uuid.uuid4().hex, timeout=300)
+            lxc("restore", n, label, timeout=300)
     elif op == "password":
         credentials(n, d)
     elif op == "edit":

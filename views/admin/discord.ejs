@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="<%=csrf%>">
+<title>Discord management</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101421;color:#edf1ff;font:15px/1.55 system-ui,sans-serif;color-scheme:dark}
+main{max-width:1030px;margin:auto;padding:30px 22px 110px}h1{font-size:clamp(25px,4vw,38px);letter-spacing:-.04em;margin:12px 0}h2{font-size:19px;margin:0 0 8px}
+section{background:#191f30;border:1px solid #303951;border-radius:15px;margin:17px 0;padding:22px}p,small{color:#b8c3dd}
+a{color:#b5c4ff}button,input{font:inherit;border:1px solid #44516b;border-radius:8px;padding:9px 13px;background:#101727;color:inherit}
+input:not([type=checkbox]){width:100%;display:block;margin-top:6px}input[type=checkbox]{margin:0 9px 0 0;accent-color:#959ffb}
+button{cursor:pointer;font-weight:600}button:hover{border-color:#b3bcff}button:disabled{opacity:.5;cursor:wait}
+.primary{background:#5865f2;border-color:#7680fc;color:white}.danger{background:#a92748}
+.grid,.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:16px}.checks{grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:11px}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}#state{color:#8fe2c5;margin-left:auto}#message{white-space:pre-wrap;overflow-wrap:anywhere;color:#ffe0a2;flex:1}
+footer{position:fixed;bottom:0;left:0;right:0;padding:12px 5%;background:#121827;border-top:1px solid #384158}code{color:#b5c4ff}
+select{display:block;width:100%;min-width:0;background:#101727;color:inherit;border:1px solid #44516b;padding:10px;border-radius:8px;font:inherit;margin-top:6px}
+summary{cursor:pointer;font-weight:650;padding:12px 0}#quick{border-top:3px solid #828cff}
+#quick label{display:block;min-width:0}#quick .row{margin:14px 0}
+#quick .hint{background:#222942;padding:12px;border-radius:9px;overflow-wrap:anywhere}
+#quick [hidden]{display:none}#quick .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr))}
+#secretLine{display:flex;align-items:baseline;gap:6px}#botKey{min-width:0}
+footer.row{position:static;padding:14px;border-radius:10px}
+</style></head><body><main>
+<div class="row"><a href="/admin">← Admin dashboard</a><strong id="state">Connecting…</strong></div>
+<h1>Discord management</h1>
+<section id="review" hidden><h2>Review Discord action</h2><p id="summary"></p>
+<form id="approval"><label id="passwordBox" hidden>New VPS password<input type="password" autocomplete="new-password" id="password" minlength="10" maxlength="128"></label>
+<p>Review the target carefully. Changes take effect when you confirm.</p>
+<div class="row"><button class="primary" id="approve">Confirm</button><a href="/admin/discord">Cancel</a></div></form><p role="status" id="progress"></p></section>
+<section id="quick">
+<h2>Connect VPS bot</h2><p id="health" role="status"></p>
+<label for="botKey">1 · Bot token</label>
+<div id="secretLine"><input type="password" id="botKey" maxlength="512" autocomplete="off" spellcheck="false" placeholder="Paste your bot token"><button id="showKey">Show</button></div>
+<div class="row"><button class="primary" id="inspect" disabled>Check Bot</button>
+<a href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Developer Portal ↗</a>
+<small>Choose your application → Bot → Copy or Reset Token</small></div>
+<div id="setup" hidden>
+<div class="row hint"><strong id="botName"></strong><a id="invite" target="_blank" rel="noopener noreferrer">Invite bot ↗</a><button id="refreshGuilds">Refresh servers</button></div>
+<div class="grid"><label>2 · Discord server<select id="guildList"></select></label>
+<label>Public panel URL<input id="panelUrl" type="url" placeholder="https://panel.example.com"></label></div>
+<div class="grid">
+<label>Main admin Discord ID (optional)<input id="mainId" inputmode="numeric" placeholder="Linked panel admin"></label>
+<label>Admin role<select id="adminPick"><option value="">Linked administrators</option></select></label>
+<label>Private log channel<select id="logPick"><option value="">Off</option></select></label>
+</div>
+<p>Use a dedicated bot. Slash commands require Discord Administrator and a linked panel account. Use /invite to send private controls to an existing customer.</p>
+<p>Missing your server? Invite the bot, then refresh servers.</p>
+<button class="primary" id="connect">Save &amp; Connect</button>
+</div>
+<p id="feedback" role="status"></p>
+<details><summary>Connection tools</summary>
+<div class="row"><button id="sync">Sync commands</button><button id="test">Send test to VPS logs</button><button id="check">Refresh status</button></div></details></section>
+<section><h2>Renewal requests</h2><p>Approving extends the expiry. Suspended servers stay suspended until an admin restores access.</p><div id="queue"></div></section>
+<details><summary>Advanced settings · roles, channels and commands</summary><form id="config" hidden>
+<section><h2>Server and branding</h2><div class="row"><label><input name="enabled" type="checkbox">Enable bot</label><label><input name="dms" type="checkbox">Customer DMs</label><label><input name="backups" type="checkbox">Daily database backup (keep seven)</label></div>
+<p>The public HTTPS address is used for account, dashboard and review links.</p><div class="grid" id="general"></div></section>
+<section><h2>Permissions and roles</h2><p>Admins need a linked panel admin account and the admin role if specified. Leave staff access empty to deny delegation. Use separate permission-free roles below the bot for automatic membership. Role changes apply only to the configured server.</p><div id="roles" class="grid"></div><h3>Allowed staff actions</h3><p>Only enable actions for trusted staff. Configure access to /admin under Discord Server Settings → Integrations.</p><div id="staff" class="checks"></div></section>
+<section><h2>Notification channels</h2><p>Use private staff channels for logs and requests. Leave a field blank to disable it. The status board shows node names, counts and usage.</p><div class="grid" id="channels"></div></section>
+<section><h2>Monitoring</h2><div class="grid" id="monitor"></div></section>
+<section><h2>Enabled commands</h2><p>Unchecked commands are blocked even if your Discord client still shows them.</p><div id="commands" class="checks"></div></section>
+<footer class="row"><button class="primary" id="save">Save settings</button><div role="status" id="message"></div></footer>
+</form></details></main>
+<script src="/assets/discord-management.js?v=3"></script></body></html>
+

@@ -7,6 +7,20 @@ import agent
 
 
 class AgentTest(unittest.TestCase):
+    def test_panel_snapshot(self):
+        with patch.object(agent, "managed"), patch.object(agent, "lxc") as lxc:
+            agent.operation("snapshot", dict(vmid=101, label="weekly"))
+            lxc.assert_called_once_with("snapshot", "alpm-101", "panel-weekly", timeout=300)
+            with self.assertRaises(ValueError):
+                agent.operation("restore", dict(vmid=101, label="../invalid"))
+            with patch.object(agent, "read", return_value=[{"status":"Running"}]):
+                with self.assertRaises(ValueError):
+                    agent.operation("restore", dict(vmid=101, label="weekly"))
+            with patch.object(agent, "read", return_value=[{"status":"Stopped"}]):
+                agent.operation("restore", dict(vmid=101, label="weekly"))
+                self.assertEqual(lxc.call_args_list[-2].args[0], "snapshot")
+                self.assertEqual(lxc.call_args_list[-1].args, ("restore","alpm-101","panel-weekly"))
+
     def setUp(self):
         self.data = dict(
             vmid=101,
