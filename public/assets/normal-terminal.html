@@ -13,19 +13,18 @@ header,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header{margin-bottom:0}h1{font-size:19px;margin:0 auto 0 0}
 button{background:#17263c;color:inherit;font:inherit;border:1px solid #334765;border-radius:8px;padding:9px 14px;cursor:pointer}
 button:hover{border-color:#67e4af}button:disabled{opacity:.45;cursor:default}
-#shellShare{background:#74e4ce;color:#0a2230;font-weight:600}
 section{flex:1;min-height:140px;display:flex;flex-direction:column;background:#09111e;border:1px solid #283951;border-radius:14px;overflow:hidden}
 #shellViewport{flex:1;min-height:0;overflow:auto;padding:12px}#normalTerm{height:100%;width:100%}
 footer{border-top:1px solid #283951;padding:8px 12px;color:#adc1dc}
 a{color:#83ccff}#shellState{margin-right:auto}
 </style>
 <main>
-<header><h1>Terminal</h1><button id="shellClear">Clear</button><button id="shellRetry" disabled>Reconnect</button><button id="shellShare" disabled>Start SSHX</button></header>
+<header><h1>Terminal</h1><button id="shellClear">Clear</button><button id="shellRetry" disabled>Reconnect</button></header>
 <section>
 <div id="shellViewport"><div id="normalTerm"></div></div>
-<footer><strong role="status" id="shellState">Loading terminal…</strong><span id="size">80 × 24</span> <a href="https://sshx.io/" target="_blank" rel="noopener noreferrer">Install SSHX</a></footer>
+<footer><strong role="status" id="shellState">Loading terminal…</strong><span id="size">80 × 24</span></footer>
 </section>
-<p>Type directly in the terminal. Start SSHX only at an empty prompt. Press Ctrl+C to stop sharing.</p>
+<p>Keep this tab visible to refresh your panel login. Reconnecting opens a fresh shell.</p>
 </main>
 <script src="/xterm/lib/xterm.js"></script>
 <script>
@@ -44,7 +43,7 @@ a{color:#83ccff}#shellState{margin-right:auto}
       return;
     }
     const el = $("#normalTerm"), view = $("#shellViewport");
-    const state = $("#shellState"), share = $("#shellShare"), retry = $("#shellRetry");
+    const state = $("#shellState"), retry = $("#shellRetry");
     const t = new Terminal({
       cols: 80, rows: 24, fontSize: innerWidth < 670 ? 13 : 16, lineHeight: 1.22,
       fontFamily: 'Consolas, "Liberation Mono", monospace',
@@ -69,8 +68,23 @@ a{color:#83ccff}#shellState{margin-right:auto}
     const observer = new ResizeObserver(fit);
     observer.observe(view);
     fit();
+    let attempts = 0, reconnectTimer, leaving = false, lastRefresh = 0;
+    async function refreshLogin() {
+      if (leaving || ws?.readyState !== 1 || document.hidden ||
+          Date.now() - lastRefresh < 60000) return;
+      lastRefresh = Date.now();
+      const socket = ws;
+      try {
+        const response = await fetch("/api/auth/me", {cache:"no-store", credentials:"same-origin"});
+        if (response.status === 401 || response.status === 403) socket.close(4001, "Sign in again");
+      } catch { /* The transport may be temporarily offline. */ }
+    }
+    const refreshTimer = setInterval(refreshLogin, 300000);
+    document.addEventListener("visibilitychange", refreshLogin);
     function connect() {
-      retry.disabled = share.disabled = true;
+      if (leaving) return;
+      clearTimeout(reconnectTimer);
+      retry.disabled = true;
       state.textContent = "● Connecting";
       state.style.color = "#ffd080";
       const socket = ws = new WebSocket(
@@ -81,28 +95,37 @@ a{color:#83ccff}#shellState{margin-right:auto}
       socket.onopen = () => {
         state.textContent = "● Connected";
         state.style.color = "#67e4af";
-        share.disabled = false;
+        refreshLogin();
         t.focus();
       };
-      socket.onclose = () => {
-        state.textContent = "Disconnected · Check login, node and VPS power, then reconnect.";
+      const started = Date.now();
+      socket.onclose = ({code}) => {
+        if (leaving || socket !== ws) return;
+        if (Date.now() - started > 60000) attempts = 0;
         state.style.color = "#ff858f";
-        share.disabled = true;
         retry.disabled = false;
+        if (code === 1008 || code === 4001) {
+          state.textContent = "Session or VPS access expired. Sign in and check access.";
+        } else if ([1006,1012,1013].includes(code) && attempts < 5) {
+          const delay = 2 ** ++attempts;
+          state.textContent = "Connection lost · New shell in " + delay + "s";
+          reconnectTimer = setTimeout(() => {
+            t.reset();
+            connect();
+          }, delay * 1000);
+        } else {
+          state.textContent = code === 1000 ? "Shell exited" : "Disconnected · Check login and VPS status.";
+        }
       };
     }
-    retry.onclick = () => { t.reset(); connect(); };
+    retry.onclick = () => { attempts = 0; t.reset(); connect(); };
     $("#shellClear").onclick = () => { t.clear(); t.focus(); };
-    share.onclick = () => {
-      if (!window.confirm("Start SSHX at the current shell prompt? Anyone with the link can control this " +
-        (host ? "host as root" : "container") + ". Only continue at an empty prompt.")) return;
-      if (ws.readyState === 1) {
-        ws.send("if command -v sshx >/dev/null 2>&1; then sshx; else echo 'Install SSHX using the link below first.'; fi\r");
-        t.focus();
-      }
-    };
     t.onData(d => { if (ws.readyState === 1) ws.send(d); });
     window.addEventListener("pagehide", () => {
+      leaving = true;
+      clearTimeout(reconnectTimer);
+      clearInterval(refreshTimer);
+      document.removeEventListener("visibilitychange", refreshLogin);
       observer.disconnect();
       ws.onmessage = ws.onopen = ws.onclose = null;
       ws.close();
