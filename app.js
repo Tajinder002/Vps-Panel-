@@ -3561,7 +3561,7 @@ const normal = require("./normal")({app,server,db,admin:requireAdmin,owned:owned
 require("./discord").install({
   app,db,admin:requireAdmin,auth:requireAuth,pageAdmin:requirePageAdmin,audit,progress:normal.progress,active:normal.active,
   actions:{action:panelAction,suspend:panelSuspend,unsuspend:panelUnsuspend,renew:panelRenew},
-  token:()=>getDiscordConfig().botToken,getNode,pve,ensure:ensureServerPveNode,endpoint:serverEndpoint
+  encrypt,decrypt,token:()=>getDiscordConfig().botToken,getNode,pve,ensure:ensureServerPveNode,endpoint:serverEndpoint
 });
 app.get("/api/dashboard", requireAuth, async (req, res, next) => {
   try {
