@@ -270,7 +270,7 @@ module.exports = function ({
                   "netout",
                   "diskread",
                   "diskwrite",
-                  "hostTotal","hostFree","protocol","terminalPassword",
+                  "hostTotal","hostFree","protocol",
                   "freeDisk",
                   "freeRam",
                 ].map((k) => [k, Math.max(0, Number(x[k]) || 0)]),
@@ -354,14 +354,10 @@ module.exports = function ({
               new Date().toISOString(),
             ),
         );
-        const loginUser = JSON.parse(row.lxd).username;
-        check(typeof loginUser === "string" && /^[a-z_][a-z0-9_-]{0,30}$/.test(loginUser));
-        check(Number.isSafeInteger(row.vmid) && row.vmid > 0);
-        check(active(row.node_id)?.host.terminalPassword === 1);
-        return { id: row.node_id, vmid: row.vmid, loginUser };
+        return { id: row.node_id, vmid: row.vmid };
       }
       try {
-        const { id, vmid, loginUser } = target(),
+        const { id, vmid } = target(),
           w = peers.get(id);
         check(active(id) && node(id)?.enabled);
         terminal.handleUpgrade(r, s, h, (t) => {
@@ -369,7 +365,7 @@ module.exports = function ({
           terms.set(term, t);
           t.agent = w;
           audit(uid, "normal_terminal", id + ":" + vmid, r);
-          send(w, { term, vmid, loginUser, open: true });
+          send(w, { term, vmid, open: true });
           const timer = setInterval(
             () =>
               r.sessionStore.get(sid, (err, v) => {
