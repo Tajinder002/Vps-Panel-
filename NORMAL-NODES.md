@@ -28,11 +28,56 @@ Choose **2. HTTPS reverse proxy on this host** for public Normal Node enrollment
 ## Host requirements and limits
 
 - Target Ubuntu 22.04/24.04 or Debian 12/13 with systemd, apt, curl, cgroup v2, a compatible Linux kernel and permission to run LXD. Prefer Ubuntu 24.04 for the first trial. Other providers may restrict snapd, bridges, quotas, kernel modules or cgroups.
-- The installer installs Python dependencies and, where needed, the LXD 5.21 snap. For a new Btrfs loop pool the installer uses 80% of free space on /var, rounded down to whole GiB, reserving at least 5 GiB. Set ALPM_POOL_PERCENT in the generated command to an integer from 1 to 90. Existing pools remain unchanged.
+- The installer installs Python dependencies and, where needed, the LXD 5.21 snap. For a new loop pool the installer uses 80% of free space on /var, rounded down to whole GiB, reserving at least 5 GiB. Set ALPM_POOL_PERCENT in the generated command to an integer from 1 to 90. Existing pools remain unchanged.
 - The agent makes outbound WSS connections. No public host IPv4 or inbound management port is required. IPv6-only hosts need a reachable panel, package mirrors, snap store and image remotes over IPv6 or a working translation service. Port forwards use LXD TCP/UDP proxy devices listening on all host interfaces of the selected family and targeting container loopback. They do not bypass a provider firewall or upstream NAT. No public relay is included.
 - Images come from the host's ubuntu: and images: remotes for the local architecture. The agent refreshes every five minutes or every minute after an empty scan. The deployment form checks the latest node reports every 15 seconds and after node or resource changes. Only compatible catalog entries from eligible nodes appear. These can require downloading. Template-only mode skips capacity checks and disables creation. Distribution and version availability varies. Provider-specific or custom image aliases are not guaranteed.
 - The panel keeps 720 recent samples per container in memory, approximately one hour at the normal five-second interval. Restarting the panel clears graph history. Host and guest terminals use an 80 × 24 PTY. Only containers created by this integration are managed. No import of arbitrary LXD containers or cross-host migrations.
 - After a disconnect, check the operation and host before retrying. A panel or network outage does not cancel an agent job. Other actions such as deletion still require manual verification if interrupted. Removing a panel node does not uninstall the host service. To stop it run `systemctl disable --now alpm-node` on that host.
+
+## Per-VPS disk reporting
+
+The agent assigns the root device size in GiB. On Btrfs, a guest can see pool-wide totals through `df` even with a quota. This also affects Neofetch and Fastfetch. A displayed size alone does not prove write enforcement.
+
+On a host without a pool, the installer prefers ZFS with `volume.zfs.use_refquota=true`, then LVM thin with a separate ext4 filesystem for each container. To select one explicitly, set `ALPM_POOL_DRIVER=zfs` or `ALPM_POOL_DRIVER=lvm` before bash in the install command. The host kernel and LXD must support the selected driver. If neither kernel module is available, automatic setup stops. The explicit compatibility option `ALPM_POOL_DRIVER=btrfs` retains shared reporting. Filesystem overhead and low pool space may reduce usable capacity. Monitor free space and snapshot usage. Avoid shrinking LVM volumes.
+
+### Check an existing container
+
+On the LXD host with the repository available, replace the example with the name shown by `lxc list`. Run while the VPS is running.
+
+```bash
+lxc storage list
+python3 normal/check-disk.py alpm-75642291
+```
+
+The check reads the panel assignment, expanded root device and guest filesystem total. It does not write test data. If the root limit is missing or differs, check the panel disk setting before proceeding. If the reported capacity already matches, no migration is needed.
+
+### Move an existing Btrfs guest
+
+A panel update preserves all existing storage. Plan downtime, pause panel jobs and verify backups on separate storage. Check capacity for the new pool, existing data, snapshots and backups, including the physical space behind loop files. A second sparse file does not create free space. Use a separate storage device if space is tight.
+
+1. Select a dedicated target pool with enough space. The following is an example for a ZFS-capable host with 50 GiB available for a new pool. Adjust the size before running. Skip creation if the target already exists and is configured appropriately.
+
+```bash
+lxc storage create vpsquota zfs size=50GiB volume.zfs.use_refquota=true
+lxc storage info vpsquota
+```
+
+2. Move one managed container at a time. Replace the name and backup path. Check the backup before running the move. Stop on any error. Keep the original pool.
+
+```bash
+name=alpm-75642291
+lxc stop "$name" && lxc export "$name" "/mnt/backups/$name.tar.gz"
+```
+
+```bash
+lxc move "$name" --storage vpsquota &&
+  lxc start "$name" &&
+  python3 normal/check-disk.py "$name"
+```
+
+3. Verify the root pool, guest files, application and network. Check `df -h /` in the guest. If the move fails, inspect `lxc list` and the expanded instance configuration before restarting or restoring. Do not delete the source pool or backup.
+
+4. The agent uses the default profile for future deployments and capacity reporting. On a dedicated ALPM host, after all managed guests are moved, inspect `lxc profile show default`. Only if every existing instance has its own explicit root pool and no other workload relies on this profile, point the profile to the new pool with `lxc profile device set default root pool vpsquota`. Verify the node's reported capacity before resuming jobs. A mixed-pool host cannot report per-pool capacity accurately in the current panel.
 
 ## Upgrading existing Normal Nodes
 
