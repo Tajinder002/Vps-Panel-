@@ -148,6 +148,7 @@ def sample():
         hostFree=disk.free,
         pool=pool,
         protocol=3,
+        terminalPassword=1,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -441,11 +442,24 @@ async def terminal(ws, m):
         if m["vmid"]:
             n = instance(m["vmid"])
             await asyncio.to_thread(managed, n)
+            user = m.get("loginUser")
+            if not isinstance(user, str) or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", user):
+                await ws.send(json.dumps(dict(term=key, end=True, output="")))
+                return
+            # Drop container root before requesting authentication. The inner
+            # su owns the TTY prompt and starts the account's login shell.
             args = [
                 "lxc", "exec", n, "--mode=interactive", "--env", "TERM=xterm-256color",
-                "--env", "HOME=/root", "--", "/bin/sh", "-c",
-                'cd /root || cd /; '
-                'if [ -x /bin/bash ]; then exec /bin/bash -il; fi; exec /bin/sh -il',
+                "--", "/bin/sh", "-ec",
+                """user=$1
+cd /
+awk -F: -v u="$user" '$1 == u && $2 ~ /^[$]/ {ok=1} END {exit !ok}' /etc/shadow ||
+    { echo 'No usable VPS password. Reset it in the panel.'; exit 1; }
+drop=nobody
+if [ "$user" = nobody ]; then drop=daemon; fi
+[ "$(id -u "$drop")" -gt 0 ] || exit 1
+exec su -s /bin/sh -c "test \\$(id -u) -gt 0 && exec su - $user" "$drop"
+""", "terminal", user,
             ]
         pid, fd = pty.fork()
         if not pid:
