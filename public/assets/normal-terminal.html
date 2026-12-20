@@ -27,6 +27,7 @@ a{color:#83ccff}#shellState{margin-right:auto}
 <p>Keep this tab visible to refresh your panel login. Reconnecting opens a fresh shell.</p>
 </main>
 <script src="/xterm/lib/xterm.js"></script>
+<script src="/xterm-addon-fit/lib/addon-fit.js"></script>
 <script>
 (() => {
     const $ = selector => document.querySelector(selector);
@@ -53,9 +54,25 @@ a{color:#83ccff}#shellState{margin-right:auto}
     });
     t.open(el);
     view.onclick = () => t.focus();
-    // Keep the existing agent's PTY geometry and fit the font to the viewport.
-    let ws;
+    let ws, dynamic = false;
+    const addon = window.FitAddon && new FitAddon.FitAddon();
+    if (addon) t.loadAddon(addon);
     function fit() {
+      if (dynamic && addon && ws.readyState === 1) {
+        const dims = addon.proposeDimensions();
+        if (!dims) return;
+        const cols = Math.max(10, Math.min(500, dims.cols));
+        const rows = Math.max(2, Math.min(250, dims.rows));
+        if (cols === t.cols && rows === t.rows) return;
+        const frame = new DataView(new ArrayBuffer(4));
+        frame.setUint16(0, cols);
+        frame.setUint16(2, rows);
+        ws.send(frame.buffer);
+        t.resize(cols, rows);
+        $("#size").textContent = cols + " × " + rows;
+        return;
+      }
+      if (dynamic) return;
       const screen = el.querySelector(".xterm-screen");
       if (!screen || !el.clientHeight || !el.clientWidth) return;
       let size = 18;
@@ -88,6 +105,10 @@ a{color:#83ccff}#shellState{margin-right:auto}
     function connect() {
       if (leaving) return;
       clearTimeout(reconnectTimer);
+      dynamic = false;
+      t.resize(80,24);
+      $("#size").textContent = "80 × 24";
+      fit();
       retry.disabled = true;
       state.textContent = "● Connecting";
       state.style.color = "#ffd080";
@@ -95,7 +116,13 @@ a{color:#83ccff}#shellState{margin-right:auto}
         (location.protocol === "https:" ? "wss://" : "ws://") +
         location.host + "/ws/normal/" + type + "/" + id);
       socket.binaryType = "arraybuffer";
-      socket.onmessage = e => t.write(new Uint8Array(e.data));
+      socket.onmessage = e => {
+        if (e.data === "resize-ready" && addon) {
+          dynamic = true;
+          t.options.fontSize = innerWidth < 670 ? 13 : 16;
+          fit();
+        } else if (typeof e.data !== "string") t.write(new Uint8Array(e.data));
+      };
       socket.onopen = () => {
         state.textContent = "● Connected";
         state.style.color = "#67e4af";

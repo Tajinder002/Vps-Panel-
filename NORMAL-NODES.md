@@ -31,7 +31,7 @@ Choose **2. HTTPS reverse proxy on this host** for public Normal Node enrollment
 - The installer installs Python dependencies and, where needed, the LXD 5.21 snap. For a new loop pool the installer uses 80% of free space on /var, rounded down to whole GiB, reserving at least 5 GiB. Set ALPM_POOL_PERCENT in the generated command to an integer from 1 to 90. Existing pools remain unchanged.
 - The agent makes outbound WSS connections. No public host IPv4 or inbound management port is required. IPv6-only hosts need a reachable panel, package mirrors, snap store and image remotes over IPv6 or a working translation service. Port forwards use LXD TCP/UDP proxy devices listening on all host interfaces of the selected family and targeting container loopback. They do not bypass a provider firewall or upstream NAT. No public relay is included.
 - Images come from the host's ubuntu: and images: remotes for the local architecture. The agent refreshes every five minutes or every minute after an empty scan. The deployment form checks the latest node reports every 15 seconds and after node or resource changes. Only compatible catalog entries from eligible nodes appear. These can require downloading. Template-only mode skips capacity checks and disables creation. Distribution and version availability varies. Provider-specific or custom image aliases are not guaranteed.
-- The panel keeps 720 recent samples per container in memory, approximately one hour at the normal five-second interval. Restarting the panel clears graph history. Host and guest terminals use an 80 × 24 PTY. Only containers created by this integration are managed. No import of arbitrary LXD containers or cross-host migrations.
+- The panel keeps 720 recent samples per container in memory, approximately one hour at the normal five-second interval. Restarting the panel clears graph history. Updated nodes advertise dynamic PTY sizing after the shell starts. Older agents keep the 80 × 24 fallback. Restart the updated panel and update the node agent for resizing. The panel sends WebSocket pings every 20 seconds. Login and access checks still apply. Only containers created by this integration are managed. No import of arbitrary LXD containers or cross-host migrations.
 - After a disconnect, check the operation and host before retrying. A panel or network outage does not cancel an agent job. Other actions such as deletion still require manual verification if interrupted. Removing a panel node does not uninstall the host service. To stop it run `systemctl disable --now alpm-node` on that host.
 
 ## Per-VPS disk reporting
@@ -62,7 +62,21 @@ lxc storage create vpsquota zfs size=50GiB volume.zfs.use_refquota=true
 lxc storage info vpsquota
 ```
 
-2. Move one managed container at a time. Replace the name and backup path. Check the backup before running the move. Stop on any error. Keep the original pool.
+2. Choose the helper **or** the manual procedure below. The helper runs on the LXD host in the local default project. It accepts one ALPM container without snapshots and an existing target pool. Review a dry run first.
+
+```bash
+python3 normal/migrate-btrfs.py alpm-75642291 vpsquota
+```
+
+For an actual move, stop the container in the panel, pause other operations and mount separate backup storage at the path you supply. The helper exports an uncompressed backup, checks for the LXD backup index, moves the guest and verifies the new root pool and size. It leaves the guest stopped. The index check does not establish that a backup can be restored. Keep a verified independent backup.
+
+```bash
+python3 normal/migrate-btrfs.py alpm-75642291 vpsquota --apply --backup-dir /mnt/backups
+```
+
+After success, start the VPS in the panel and continue at step 3. If the move fails, inspect the instance and backup before retrying.
+
+**Manual alternative** — Move one managed container at a time. Replace the name and backup path. Check the backup before running the move. Stop on any error. Keep the original pool.
 
 ```bash
 name=alpm-75642291
