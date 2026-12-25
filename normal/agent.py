@@ -46,6 +46,18 @@ def discover():
     global fingerprints
     index = {}
     result = set()
+    # Keep the alias map across agent restarts, but offer fallback images
+    # only after verifying the fingerprint is still stored on this host.
+    cache = Path("image-aliases.json")
+    prior = dict(fingerprints)
+    if not prior:
+        try:
+            saved = json.loads(cache.read_text())
+            if isinstance(saved, dict):
+                prior = saved
+        except (OSError, ValueError):
+            pass
+    failed = set()
     arch = platform.machine()
     for remote in ("images", "ubuntu"):
         try:
@@ -63,7 +75,27 @@ def discover():
                         if re.fullmatch("[a-f0-9]{64}", fp):
                             index[key] = fp
         except Exception as e:
+            failed.add(remote)
             print(remote, str(e))
+    if failed:
+        try:
+            local = {i.get("fingerprint") for i in read("image", "list", "local:")
+                     if i.get("type") == "container" and i.get("architecture") == arch}
+        except Exception as exc:
+            print("Local image check failed", exc)
+            local = set()
+        for alias, fp in prior.items():
+            if (alias.partition(":")[0] in failed and isinstance(fp, str)
+                    and re.fullmatch("[0-9a-f]{64}", fp) and fp in local):
+                result.add(alias)
+                index.setdefault(alias, fp)
+    if not failed and index:
+        try:
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_text(json.dumps(index))
+            tmp.replace(cache)
+        except OSError as exc:
+            print("Image alias cache unavailable", exc)
     fingerprints = index
     return result
 
@@ -332,9 +364,19 @@ def operation(op, d, progress=lambda stage: None):
         else:
             if read("list", n)[0]["status"] != "Stopped":
                 raise ValueError("Stop the guest before restoring")
-            lxc("snapshot", n, "recovery-" + uuid.uuid4().hex, timeout=300)
-            lxc("restore", n, label, timeout=300)
+            recovery = "recovery-" + uuid.uuid4().hex
+            lxc("snapshot", n, recovery, timeout=300)
+            try:
+                lxc("restore", n, label, timeout=300)
+            except Exception as exc:
+                raise RuntimeError(f"Restore failed. Recovery snapshot {n}/{recovery} retained. {exc}") from exc
+            try:
+                lxc("delete", n + "/" + recovery, timeout=300)
+            except Exception as exc:
+                print("Recovery snapshot retained", recovery, exc)
     elif op == "password":
+        if read("list", n)[0]["status"] != "Running":
+            raise ValueError("Start the VPS before changing its password.")
         credentials(n, d)
     elif op == "edit":
         old = read("config", "show", n)
@@ -358,12 +400,12 @@ def operation(op, d, progress=lambda stage: None):
             lxc(*args, "remove", n, key)
         else:
             addr = "[::]" if d["ipv6"] else "0.0.0.0"
+            existing = read("config", "show", n).get("devices", {}).get(key)
+            if existing is not None and existing.get("type") != "proxy":
+                raise ValueError("Conflicting device name")
+            command = ["set", n, key] if existing is not None else ["add", n, key, "proxy"]
             lxc(
-                *args,
-                "add",
-                n,
-                key,
-                "proxy",
+                *args, *command,
                 "listen=" + proto + ":" + addr + ":" + str(int(d["host"])),
                 "connect=" + proto + ":127.0.0.1:" + str(int(d["guest"]))
             )

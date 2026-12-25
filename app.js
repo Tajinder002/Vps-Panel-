@@ -689,6 +689,7 @@ const serverExtraCols = [
 for (const sql of serverExtraCols) {
   try { db.exec(sql); } catch (e) { if (!String(e.message).includes("duplicate column name")) console.warn("[Server Schema Notice]:", e.message); }
 }
+db.exec("UPDATE servers SET auto_renew=0 WHERE auto_renew=1 AND (expires_at IS NULL OR expires_at='')");
 const nodeExtraCols = [
   "ALTER TABLE nodes ADD COLUMN muted INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE nodes ADD COLUMN location TEXT NOT NULL DEFAULT ''",
@@ -3559,7 +3560,7 @@ const normal = require("./normal")({app,server,db,admin:requireAdmin,owned:owned
   online:markNodeOnline,offline:markNodeOffline,expiry:computeServerExpiry,
   session:sessionMiddleware,origin:isAllowedSameOrigin,notify:notifyVpsChanged});
 require("./discord").install({
-  app,db,admin:requireAdmin,auth:requireAuth,pageAdmin:requirePageAdmin,audit,waitTask:waitForPveTask,snapshot:normal.botSnapshot,progress:normal.progress,active:normal.active,
+  app,db,admin:requireAdmin,auth:requireAuth,pageAdmin:requirePageAdmin,audit,waitTask:waitForPveTask,snapshot:normal.botSnapshot,eligibleImages:normal.eligibleImages,progress:normal.progress,active:normal.active,
   actions:{action:panelAction,suspend:panelSuspend,unsuspend:panelUnsuspend,renew:panelRenew},
   encrypt,decrypt,token:()=>getDiscordConfig().botToken,getNode,pve,ensure:ensureServerPveNode,endpoint:serverEndpoint
 });
@@ -3945,6 +3946,29 @@ async function panelAction(req, res, next, delegatedServer = null) {
 }
 app.post("/api/servers/:id/action", requireAuth, (req,res,next) => panelAction(req,res,next));
 
+// Do not claim a successful suspension if the node rejected the stop.
+async function stopForSuspension(s, stillDue = null) {
+  const node = getNode(s.node_id);
+  const host = await ensureServerPveNode(s, node);
+  const status = () => pve(node, "GET", serverEndpoint(s, "/status/current"));
+  const initial = await status();
+  if (initial?.status === "stopped") return false;
+  if (initial?.status !== "running") throw new Error("Cannot confirm VPS power state");
+  if (stillDue && !stillDue()) return false;
+  let task;
+  try {
+    task = await pve(node, "POST", serverEndpoint(s, stillDue ? "/status/shutdown" : "/status/stop"));
+  } catch (err) {
+    if (!stillDue || !stillDue()) throw err;
+    task = await pve(node, "POST", serverEndpoint(s, "/status/stop"));
+  }
+  if (node.kind !== "normal") {
+    await waitForPveTask(node, host, task, 90, true);
+    if ((await status())?.status !== "stopped") throw new Error("VPS stop not confirmed");
+  }
+  return true;
+}
+
 // One-click Suspend VPS (Admin only or API Key with vps:write/*)
 async function panelSuspend(req, res, next, delegatedServer = null) {
   try {
@@ -3954,19 +3978,7 @@ async function panelSuspend(req, res, next, delegatedServer = null) {
     const s = delegatedServer || ownedServer(req, Number(req.params.id));
     const reason = (typeof req.body.reason === "string" && req.body.reason.trim()) ? req.body.reason.trim() : "Administrative suspension";
 
-    // Power off the VM if running so it stops consuming CPU/RAM resources
-    let poweredDown = false;
-    try {
-      const node = getNode(s.node_id);
-      await ensureServerPveNode(s, node);
-      const st = await pve(node, "GET", serverEndpoint(s, "/status/current"));
-      if (st && st.status === "running") {
-        await pve(node, "POST", serverEndpoint(s, "/status/stop"));
-        poweredDown = true;
-      }
-    } catch (pveErr) {
-      console.warn(`[Suspend Notice] Could not issue stop to Proxmox VM ${s.vmid}:`, pveErr.message);
-    }
+    const poweredDown = await stopForSuspension(s);
 
     db.prepare(`
       UPDATE servers
@@ -4039,15 +4051,7 @@ app.post("/api/servers/:id/toggle-suspend", requireAuth, async (req, res, next) 
 
     let poweredDown = false;
     if (!s.is_suspended) {
-      try {
-        const node = getNode(s.node_id);
-        await ensureServerPveNode(s, node);
-        const st = await pve(node, "GET", serverEndpoint(s, "/status/current"));
-        if (st && st.status === "running") {
-          await pve(node, "POST", serverEndpoint(s, "/status/stop"));
-          poweredDown = true;
-        }
-      } catch (err) {}
+      poweredDown = await stopForSuspension(s);
 
       db.prepare(`
         UPDATE servers
@@ -4152,6 +4156,7 @@ async function panelRenew(req, res, next, delegatedServer = null) {
     `;
     const params = [newExpiresAt, isLifetime ? 0 : daysAdded];
 
+    if (isLifetime) updateSql += ", auto_renew = 0";
     if (shouldUnsuspend && s.is_suspended) {
       updateSql += `,
           is_suspended = 0,
@@ -5581,7 +5586,7 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
     const newName = req.body.name ? validateString(req.body.name, "Server name", 80) : row.name;
     const newUserId = (req.user.role === "admin" && req.body.userId) ? Number(req.body.userId) : row.user_id;
 
-    // 1. Update Database record if name or user changed
+    // Validate ownership before requesting any remote changes.
     if (newName !== row.name || newUserId !== row.user_id) {
       if (newUserId !== row.user_id) {
         const existingForUser = db.prepare("SELECT id FROM servers WHERE node_id=? AND vmid=? AND user_id=?").get(row.node_id, row.vmid, newUserId);
@@ -5589,8 +5594,6 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
           return res.status(409).json({ error: "The target user is already assigned to this VPS." });
         }
       }
-      db.prepare("UPDATE servers SET name=?, user_id=? WHERE id=?").run(newName, newUserId, id);
-      db.prepare("UPDATE servers SET name=? WHERE node_id=? AND vmid=?").run(newName, row.node_id, row.vmid);
     }
 
     // 2. Prepare Proxmox config changes
@@ -5605,36 +5608,6 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
     }
 
     const isAdmin = req.user.role === "admin";
-
-    // Plan Expiry & Duration (Admin only)
-    if (isAdmin && (req.body.expires_at !== undefined || req.body.duration_days !== undefined || req.body.lifetime !== undefined)) {
-      let newExpiresAt = row.expires_at;
-      let newDurationDays = row.duration_days || 0;
-      if (req.body.lifetime === true || req.body.lifetime === "true" || req.body.expires_at === null || req.body.expires_at === "") {
-        newExpiresAt = null;
-        newDurationDays = 0;
-      } else if (req.body.expires_at) {
-        const d = new Date(req.body.expires_at);
-        if (!isNaN(d.getTime())) {
-          newExpiresAt = d.toISOString();
-        }
-      }
-      if (req.body.duration_days !== undefined && !req.body.lifetime) {
-        newDurationDays = Number(req.body.duration_days) || 0;
-      }
-      db.prepare("UPDATE servers SET expires_at=?, duration_days=? WHERE id=?").run(newExpiresAt, newDurationDays, id);
-
-      // If set to lifetime or future expiration, clear expired_at and auto-unsuspend if suspended due to expiry
-      if (!newExpiresAt || new Date(newExpiresAt).getTime() > Date.now()) {
-        db.prepare("UPDATE servers SET expired_at = NULL WHERE id = ?").run(id);
-        if (row.is_suspended && row.suspend_reason && row.suspend_reason.toLowerCase().includes("expired")) {
-          db.prepare("UPDATE servers SET is_suspended = 0, suspended_at = NULL, suspend_reason = '' WHERE id = ?").run(id);
-          if (typeof io !== "undefined" && io) {
-            emitToServerOwnerAndAdmins(row, "vps:unsuspended", { id: row.id, vmid: row.vmid, is_suspended: 0 });
-          }
-        }
-      }
-    }
 
     // CPU, Sockets, Type, Limits & Memory (Admin only)
     if (isAdmin) {
@@ -5894,7 +5867,8 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
     // Apply config update to Proxmox (LXC requires PUT, QEMU accepts POST or PUT)
     if (Object.keys(configUpdate).length > 0) {
       const configMethod = row.type === "lxc" ? "PUT" : "POST";
-      await pve(node, configMethod, `/nodes/${encodeURIComponent(pveNode)}/${row.type}/${row.vmid}/config`, configUpdate);
+      const configTask = await pve(node, configMethod, `/nodes/${encodeURIComponent(pveNode)}/${row.type}/${row.vmid}/config`, configUpdate);
+      await waitForPveTask(node, pveNode, configTask, 90, true);
     }
 
     // 3. Disk Expansion (admin only)
@@ -5938,7 +5912,7 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
             size: resizeSizeStr
           });
           if (typeof resizeRes === "string" && resizeRes.startsWith("UPID")) {
-            await waitForPveTask(node, pveNode, resizeRes, 60);
+            await waitForPveTask(node, pveNode, resizeRes, 60, true);
           }
           diskMessage = ` Disk expanded by ${resizeSizeStr}.`;
         } catch (err) {
@@ -5947,6 +5921,45 @@ app.post("/api/servers/:id/edit", requireAuth, async (req, res, next) => {
         }
       }
     }
+
+    // Commit the local changes together only after all remote tasks succeed.
+    let unsuspended = false;
+    db.transaction(() => {
+      if (newName !== row.name || newUserId !== row.user_id) {
+        db.prepare("UPDATE servers SET name=?, user_id=? WHERE id=?").run(newName, newUserId, id);
+        db.prepare("UPDATE servers SET name=? WHERE node_id=? AND vmid=?").run(newName, row.node_id, row.vmid);
+      }
+      // Plan Expiry & Duration (Admin only)
+      if (isAdmin && (req.body.expires_at !== undefined || req.body.duration_days !== undefined || req.body.lifetime !== undefined)) {
+        let newExpiresAt = row.expires_at;
+        let newDurationDays = row.duration_days || 0;
+        if (req.body.lifetime === true || req.body.lifetime === "true" || req.body.expires_at === null || req.body.expires_at === "") {
+          newExpiresAt = null;
+          newDurationDays = 0;
+        } else if (req.body.expires_at) {
+          const d = new Date(req.body.expires_at);
+          if (!isNaN(d.getTime())) {
+            newExpiresAt = d.toISOString();
+          }
+        }
+        if (req.body.duration_days !== undefined && !req.body.lifetime) {
+          newDurationDays = Number(req.body.duration_days) || 0;
+        }
+        db.prepare("UPDATE servers SET expires_at=?, duration_days=?, auto_renew=CASE WHEN ? IS NULL OR ?<=0 THEN 0 ELSE auto_renew END WHERE id=?")
+          .run(newExpiresAt, newDurationDays, newExpiresAt, newDurationDays, id);
+
+        // If set to lifetime or future expiration, clear expired_at and auto-unsuspend if suspended due to expiry
+        if (!newExpiresAt || new Date(newExpiresAt).getTime() > Date.now()) {
+          db.prepare("UPDATE servers SET expired_at = NULL WHERE id = ?").run(id);
+          if (row.is_suspended && row.expired_at) {
+            db.prepare("UPDATE servers SET is_suspended = 0, suspended_at = NULL, suspend_reason = '' WHERE id = ?").run(id);
+            unsuspended = true;
+          }
+        }
+      }
+
+    })();
+    if (unsuspended) emitToServerOwnerAndAdmins(row, "vps:unsuspended", {id, vmid:row.vmid, is_suspended:0});
 
     audit(req.user.id, "server_edit", `${row.type}:${row.vmid} (${newName}) configuration edited`, req);
 
@@ -11084,33 +11097,19 @@ async function checkExpiredServers() {
           continue;
         }
         const reason = `Plan expired on ${new Date(s.expires_at).toLocaleString()}`;
-        let poweredOff = false;
-
-        // Gracefully attempt to shutdown/stop VM on Proxmox VE
-        try {
-          const node = getNode(s.node_id);
-          await ensureServerPveNode(s, node);
-          const st = await pve(node, "GET", serverEndpoint(s, "/status/current"));
-          if (st && st.status === "running") {
-            try {
-              await pve(node, "POST", serverEndpoint(s, "/status/shutdown"));
-            } catch (_) {
-              await pve(node, "POST", serverEndpoint(s, "/status/stop"));
-            }
-            poweredOff = true;
-          }
-        } catch (pveErr) {
-          console.warn(`[Expiry Worker Notice] Proxmox stop notice for VM ${s.vmid}:`, pveErr.message);
-        }
-
-        db.prepare(`
+        const due = db.prepare("SELECT 1 FROM servers WHERE id=? AND expires_at=? AND is_suspended=0 AND auto_renew=?");
+        const stillDue = () => due.get(s.id, s.expires_at, s.auto_renew);
+        if (!stillDue()) continue;
+        const poweredOff = await stopForSuspension(s, stillDue);
+        const suspended = db.prepare(`
           UPDATE servers
           SET is_suspended = 1,
               suspended_at = CURRENT_TIMESTAMP,
               suspend_reason = ?,
               expired_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `).run(reason, s.id);
+          WHERE id = ? AND expires_at = ? AND is_suspended = 0 AND auto_renew = ?
+        `).run(reason, s.id, s.expires_at, s.auto_renew);
+        if (!suspended.changes) continue;
 
         audit(1, "server_auto_suspend_expired", `VPS #${s.id} (VMID ${s.vmid}) automatically suspended due to plan expiration (${s.expires_at}). VM powered off: ${poweredOff}`, null);
         notifyVpsChanged(s.id, "suspend");

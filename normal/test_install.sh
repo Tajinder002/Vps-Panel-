@@ -32,6 +32,7 @@ lxc(){
 }
 MOCK
 sed -e 's/\$EUID == 0/1 == 1/' -e "s|/opt/alpm-node|$sandbox/node|g;s|/etc/systemd/system/alpm-node.service|$sandbox/unit|g" install.sh >> "$sandbox/helpers"
+export ALPM_POOL_DRIVER=btrfs
 export POOLS='' BRIDGE='' guests=''
 run_case(){
   : > "$sandbox/actions"
@@ -43,6 +44,10 @@ run_case
 grep -q 'Node paired' "$sandbox/output"
 grep -q 'storage create alpm btrfs size=96GiB' "$sandbox/actions"
 grep -q 'network create lxdbr0' "$sandbox/actions"
+ALPM_POOL_DRIVER=zfs run_case
+grep -q 'storage create alpm zfs size=96GiB' "$sandbox/actions"
+ALPM_POOL_DRIVER=lvm run_case
+grep -q 'storage create alpm lvm size=96GiB' "$sandbox/actions"
 ALPM_POOL_PERCENT=70 run_case
 grep -q 'size=84GiB' "$sandbox/actions"
 if ALPM_POOL_PERCENT=100 run_case; then exit 1; fi

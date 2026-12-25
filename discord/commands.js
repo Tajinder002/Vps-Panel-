@@ -94,7 +94,12 @@ function controls(ctx){
         const rows=all("SELECT id,name FROM servers WHERE (?=1 OR user_id=?) AND (instr(lower(name),?) OR CAST(id AS TEXT) LIKE ?) ORDER BY id LIMIT 25",admin?1:0,u.id,query,query+"%");
         choices=rows.map(x=>({name:("#"+x.id+" "+safe(x.name)).slice(0,100),value:x.id}));
       } else if(key.startsWith("admin.")){
-        if(field.name==="image")choices=ctx.images(i.options.getInteger("node")).map(x=>({name:x.slice(0,100),value:x}));
+        if(field.name==="image"){
+          const plan=i.options.getInteger("plan");
+          const specs=plan ? get("SELECT cores,memory,disk FROM bot_plans WHERE id=? AND guild=?",plan,settings().guild)
+            : Object.fromEntries(["cores","memory","disk"].map(k=>[k,i.options.getInteger(k)]));
+          choices=ctx.images(i.options.getInteger("node"),specs).map(x=>({name:x.slice(0,100),value:x}));
+        }
         else {
           const items=field.name==="template"?all("SELECT id,name FROM vm_templates"):
             all("SELECT id,name,maintenance FROM nodes WHERE kind='normal' AND enabled=1");
@@ -238,7 +243,7 @@ function controls(ctx){
           }
           if(op==="create"){
             check(!!args.template!==!!args.image,"Select either a template or an LXD image.");
-            if(args.image)check(ctx.images(args.node).includes(args.image),"Select an image on an online available node.");
+            if(args.image)check(ctx.images(args.node,args).includes(args.image),"Select an image on an online available node.");
           }
           const draft=review(user,op,args,s,target,msg=>respond("Deployment",msg));
           return respond("Review "+op,draft.summary+"\nSign in and confirm within five minutes.",[row(link("Review in panel",url("/admin/discord?review="+draft.token)))]);

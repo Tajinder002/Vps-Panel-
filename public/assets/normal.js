@@ -17,11 +17,14 @@ const Normal = (() => {
     const response = await post(url, body);
     if (!response.job) return response;
     const path = "/normal/jobs/" + response.job;
+    const deadline = Date.now() + 60 * 60 * 1000;
     while (true) {
+      if (Date.now() >= deadline)
+        throw new Error("Still waiting after one hour. The job may continue. Check /api" + path + " before retrying.");
       await new Promise(resolve => setTimeout(resolve, 2000));
       let result;
       try {
-        result = await api(path);
+        result = await api(path, {signal:AbortSignal.timeout(30000)});
       } catch {
         throw new Error("Connection interrupted. Check operation status before retrying at /api" + path);
       }
@@ -368,7 +371,7 @@ const Normal = (() => {
       return;
     }
     const users = admin ? (await api("/admin/servers/normal")).users : [];
-    box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3><form id="nPassword">${pwd()}${submit("Change password")}</form>
+    box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3><p>Start the VPS before changing its password.</p><form id="nPassword">${pwd()}${submit("Change password")}</form>
  ${
    admin
      ? `<hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
@@ -387,6 +390,13 @@ const Normal = (() => {
           !confirm("Give this user access to all files in this VPS?")
         )
           return;
+        if (op === "Password") {
+          const {status} = await api(url + "status");
+          if (status.status === "stopped") {
+            if (!confirm("Start this VPS and leave it running to change its password?")) return;
+            await post(url + "action", {action:"start"});
+          }
+        }
         await post(url + op.toLowerCase(), {
           ...b,
           autoRenew: !!b.autoRenew,

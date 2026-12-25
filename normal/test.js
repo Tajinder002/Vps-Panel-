@@ -38,6 +38,7 @@ const child = spawn(process.execPath, ["app.js"], {
   },
 });
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+let rejectStop = false;
 let headers = { "Content-Type": "application/json" };
 async function request(url, b, status = 200, method = b ? "POST" : "GET") {
   const r = await fetch(base + "/api" + url, {
@@ -98,6 +99,7 @@ async function agent(name, cores) {
     const vmid = m.data.vmid;
     if (m.op === "create")
       state.items.push({ vmid, status: "running", cpus: 2, maxmem: 1024 ** 3 });
+    if (m.op === "stop" && rejectStop) return w.send(JSON.stringify({key:m.key,error:"stop refused"}));
     if (m.op === "stop") state.items[0].status = "stopped";
     update();
     const result = m.op === "images" && m.data.action==="list" ?
@@ -113,7 +115,45 @@ async function agent(name, cores) {
   });
   return n.id;
 }
+async function testExpiryRace() {
+  const src = fs.readFileSync("app.js","utf8");
+  const db = new (require("better-sqlite3"))(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE nodes(id,name,host,port,token_id,token_secret_enc,tls_verify,enabled);
+      INSERT INTO nodes(id) VALUES(1);
+      CREATE TABLE servers(id,node_id,expires_at,is_suspended,auto_renew,suspended_at,suspend_reason,expired_at);
+      INSERT INTO servers VALUES(1,1,'2000-01-01',0,0,NULL,NULL,NULL);
+    `);
+    const actions = [];
+    const ctx = {
+      db, getNode:()=>({kind:"normal"}), ensureServerPveNode:async()=>"lxd",
+      serverEndpoint:(_,suffix)=>suffix, audit:()=>{}, notifyVpsChanged:()=>{},
+      console:{log(){},error(msg,err){throw Error(msg+err);}},
+      pve:async (_,method)=>{
+        actions.push(method);
+        if (method === "GET") db.exec("UPDATE servers SET expires_at='2099-01-01'");
+        return {status:"running"};
+      }
+    };
+    const run = require("node:vm").runInNewContext(
+      src.slice(src.indexOf("async function stopForSuspension"),src.indexOf("// One-click Suspend VPS")) +
+      src.slice(src.indexOf("let isCheckingExpired"),src.indexOf("function buildPveWsTarget")) +
+      "\ncheckExpiredServers", ctx);
+    await run();
+    assert.deepEqual(actions,["GET"]);
+    assert.equal(db.prepare("SELECT is_suspended FROM servers").get().is_suspended,0);
+    db.exec("UPDATE servers SET expires_at='2000-01-01'");
+    ctx.pve=async (_,method)=>{
+      if(method==="POST")db.exec("UPDATE servers SET expires_at='2099-01-01'");
+      return {status:"running"};
+    };
+    await run();
+    assert.equal(db.prepare("SELECT is_suspended FROM servers").get().is_suspended,0);
+  } finally {db.close();}
+}
 async function main() {
+  await testExpiryRace();
   for (let i = 0; i < 100; i++) {
     try {
       if ((await fetch(base + "/api/health")).ok) break;
@@ -207,10 +247,19 @@ async function main() {
   await request(url + "/reinstall", b);
   await request(adminNode+"/maintenance",{maintenance:true});
   assert.equal((await request(url+"/status")).status.status,"running");
+  rejectStop = true;
+  await request(url + "/suspend", {}, 409);
+  await request(url + "/toggle-suspend", {}, 409);
+  assert(!((await request("/dashboard")).servers[0].is_suspended));
+  rejectStop = false;
   await request(url + "/action", { action: "stop" });
   await request(adminNode+"/maintenance",{maintenance:false});
   await request(url + "/suspend", {});
   await request(url + "/renew", { days: 30 });
+  await request(url + "/edit", { ...b, cores:3, autoRenew:true });
+  assert.equal((await request(url + "/normal")).autoRenew,true);
+  await request(url + "/renew",{lifetime:true});
+  assert.equal((await request(url + "/normal")).autoRenew,false);
   const t = new WS("ws://127.0.0.1:" + port + "/ws/normal/server/" + id, {
     headers: { Cookie: headers.Cookie, Origin: base },
   });

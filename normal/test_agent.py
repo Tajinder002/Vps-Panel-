@@ -18,8 +18,9 @@ class AgentTest(unittest.TestCase):
                     agent.operation("restore", dict(vmid=101, label="weekly"))
             with patch.object(agent, "read", return_value=[{"status":"Stopped"}]):
                 agent.operation("restore", dict(vmid=101, label="weekly"))
-                self.assertEqual(lxc.call_args_list[-2].args[0], "snapshot")
-                self.assertEqual(lxc.call_args_list[-1].args, ("restore","alpm-101","panel-weekly"))
+                self.assertEqual(lxc.call_args_list[-3].args[0], "snapshot")
+                self.assertEqual(lxc.call_args_list[-1].args, ("delete", "alpm-101/"+lxc.call_args_list[-3].args[2]))
+                self.assertEqual(lxc.call_args_list[-2].args, ("restore","alpm-101","panel-weekly"))
 
     def setUp(self):
         self.data = dict(
@@ -192,7 +193,36 @@ class AgentTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 agent.image_operation(dict(action="download",image="not-available"))
 
-    def test_proxy(self):
+    def test_cached_image_fallback(self):
+        fp = "b"*64
+        local = dict(type="container", architecture=agent.platform.machine(), fingerprint=fp)
+        with patch.object(agent, "fingerprints", {"images:debian/12":fp,"ubuntu:24.04":"c"*64}), patch.object(
+            agent, "read", side_effect=[RuntimeError("offline"),RuntimeError("offline"),[local]]
+        ):
+            self.assertEqual(agent.discover(), {"images:debian/12"})
+
+    def test_failed_restore_keeps_recovery(self):
+        with patch.object(agent, "managed"), patch.object(agent, "read", return_value=[{"status":"Stopped"}]), patch.object(
+            agent, "lxc", side_effect=[None,RuntimeError("failure")]
+        ) as cli:
+            with self.assertRaisesRegex(RuntimeError,"Recovery snapshot"):
+                agent.operation("restore", dict(vmid=101,label="weekly"))
+            self.assertEqual(cli.call_count,2)
+
+    def test_stopped_password(self):
+        with patch.object(agent, "managed"), patch.object(agent,"read",return_value=[{"status":"Stopped"}]), patch.object(agent,"credentials") as change:
+            with self.assertRaisesRegex(ValueError,"Start the VPS"):
+                agent.operation("password",self.data)
+            change.assert_not_called()
+
+    def test_proxy_update(self):
+        with patch.object(agent,"managed"), patch.object(agent,"read",return_value={"devices":{"alpm-tcp-8080":{"type":"proxy"}}}), patch.object(agent,"lxc") as cli:
+            agent.operation("forward",dict(self.data,proto="tcp",ipv6=False,host=8080,guest=81,remove=False))
+            self.assertEqual(cli.call_args.args[:5],("config","device","set","alpm-101","alpm-tcp-8080"))
+            self.assertIn("connect=tcp:127.0.0.1:81",cli.call_args.args)
+
+    @patch.object(agent,"read",return_value={"devices":{}})
+    def test_proxy(self, read):
         with patch.object(agent, "lxc", return_value="alpm-101") as cli:
             agent.operation(
                 "forward",

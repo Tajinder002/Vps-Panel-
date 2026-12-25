@@ -31,7 +31,7 @@ function validate(data){
   for(const k of ["cpu","ram","disk"])check(Number.isInteger(c[k])&&c[k]>0&&c[k]<=100,"Thresholds must be 1–100.");
   return c;
 }
-function install({app,db,snapshot,waitTask,admin,auth,pageAdmin,audit,progress,active,actions,token:envToken,encrypt,decrypt,getNode,pve,ensure,endpoint}){
+function install({app,db,snapshot,eligibleImages,waitTask,admin,auth,pageAdmin,audit,progress,active,actions,token:envToken,encrypt,decrypt,getNode,pve,ensure,endpoint}){
   const get=(sql,...a)=>db.prepare(sql).get(...a);
   const all=(sql,...a)=>db.prepare(sql).all(...a);
   const run=(sql,...a)=>db.prepare(sql).run(...a);
@@ -114,7 +114,8 @@ function install({app,db,snapshot,waitTask,admin,auth,pageAdmin,audit,progress,a
     await actions[op](req,res,e=>{throw e;},delegated);
     check(code<300 && result?.ok,"Panel rejected this operation. Check the server in the panel.");
   }
-  function images(nodeId){
+  function images(nodeId,options){
+    if(eligibleImages) return [...new Set(eligibleImages(nodeId,options))].filter(x=>x.length<=80).sort();
     const list=all("SELECT id FROM nodes WHERE kind='normal' AND enabled=1 AND maintenance=0");
     return [...new Set(list.filter(x=>!nodeId || x.id===nodeId)
       .flatMap(x=>active(x.id)?.images||[]))].filter(x=>x.length<=80).sort();

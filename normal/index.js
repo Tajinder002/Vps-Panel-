@@ -150,7 +150,7 @@ module.exports = function ({
       const timer = setTimeout(
         () =>
           done({ error: "Agent timeout. Check node state before retrying." }),
-        op === "images" ? 1100000 : 360000,
+        op === "restore" ? 1200000 : op === "images" ? 1100000 : 360000,
       );
       function done(m) {
         clearTimeout(timer);
@@ -788,6 +788,10 @@ module.exports = function ({
   );
   return {
     progress,active,
+    eligibleImages(nodeId, options = {}) {
+      const d = limits({cores:options.cores ?? 1,memory:options.memory ?? 1024,disk:options.disk ?? 5});
+      return deploymentChoices({nodeId},d).filter(x=>!x.error).flatMap(x=>x.images);
+    },
     async botSnapshot(s,op,label){
       check(["snapshot","restore"].includes(op)&&/^[A-Za-z][A-Za-z0-9-]{0,29}$/.test(label));
       check(node(s.node_id)?.enabled&&!pending(s.node_id)&&active(s.node_id));
