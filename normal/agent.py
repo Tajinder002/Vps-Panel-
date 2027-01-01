@@ -500,7 +500,10 @@ async def terminal(ws, m):
                 os._exit(127)
         shells[key] = (pid, fd)
 
+        first_output = True
+
         def output():
+            nonlocal first_output
             try:
                 data = os.read(fd, 8192)
             except OSError:
@@ -514,12 +517,20 @@ async def terminal(ws, m):
                             term=key,
                             output=base64.b64encode(data).decode(),
                             end=not data,
+                            resizeReady=first_output and bool(data),
                         )
                     )
                 )
             )
 
+            first_output = False
+
         asyncio.get_running_loop().add_reader(fd, output)
+    elif key in shells and "resize" in m:
+        cols, rows = m["resize"]
+        if 10 <= cols <= 500 and 2 <= rows <= 250:
+            size = struct.pack("HHHH", rows, cols, 0, 0)
+            fcntl.ioctl(shells[key][1], termios.TIOCSWINSZ, size)
     elif key in shells:
         os.write(shells[key][1], base64.b64decode(m["input"]))
 

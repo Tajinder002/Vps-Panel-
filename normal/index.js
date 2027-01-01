@@ -209,7 +209,7 @@ module.exports = function ({
         w.on("close", () => {
           for (const done of w.jobs.values())
             done({ error: "Agent disconnected" });
-          for (const t of terms.values()) if (t.agent === w) t.close();
+          for (const t of terms.values()) if (t.agent === w) t.close(1012, "Node disconnected");
           if (peers.get(id) === w) {
             peers.delete(id);
             if (node(id)?.enabled) offline(n, "offline", "Agent disconnected");
@@ -222,7 +222,11 @@ module.exports = function ({
             if (m.term) {
               const t = terms.get(m.term);
               if (t?.agent === w) {
-                if (m.end) t.close();
+                if (m.resizeReady && t.readyState === 1) {
+                  t.resizeReady = true;
+                  t.send("resize-ready");
+                }
+                if (m.end) t.close(1000, "Shell exited");
                 else if (t.readyState === 1)
                   t.send(Buffer.from(m.output, "base64"));
               }
@@ -366,6 +370,14 @@ module.exports = function ({
           t.agent = w;
           audit(uid, "normal_terminal", id + ":" + vmid, r);
           send(w, { term, vmid, open: true });
+          // WebSocket control frames keep idle proxies alive without typing into the PTY.
+          let lastPong = Date.now();
+          t.on("pong", () => { lastPong = Date.now(); });
+          const heartbeat = setInterval(() => {
+            if (t.readyState !== 1) return;
+            if (Date.now() - lastPong > 120000) return t.terminate();
+            t.ping();
+          }, 20000);
           const timer = setInterval(
             () =>
               r.sessionStore.get(sid, (err, v) => {
@@ -377,17 +389,23 @@ module.exports = function ({
                       node(id)?.enabled,
                   );
                 } catch {
-                  t.close();
+                  t.close(1008, "Session or access expired");
                 }
               }),
             3000,
           );
           t.on("error", () => t.terminate());
-          t.on("message", (data) =>
-            send(w, { term, input: data.toString("base64") }),
-          );
+          t.on("message", (data, binary) => {
+            if (!binary) return send(w, { term, input: data.toString("base64") });
+            // Resize controls are never passed through as shell input.
+            if (!t.resizeReady || data.length !== 4) return;
+            const cols = data.readUInt16BE(0), rows = data.readUInt16BE(2);
+            if (cols >= 10 && cols <= 500 && rows >= 2 && rows <= 250)
+              send(w, { term, resize: [cols, rows] });
+          });
           t.on("close", () => {
             clearInterval(timer);
+            clearInterval(heartbeat);
             terms.delete(term);
             send(w, { term, end: true });
           });
