@@ -1,7 +1,7 @@
 "use strict";
 const {randomBytes}=require("node:crypto");
 const customer = "dashboard list start stop restart status stats network ports expiry renew console reinstall".split(" ");
-const admin = "create delete suspend unsuspend renew transfer resize list search user nodes maintenance resources templates logs".split(" ");
+const admin = "create delete suspend unsuspend renew transfer resize list search user nodes maintenance resources templates logs kvm-status vm-console vm-snapshot vm-reinstall vm-resources vm-migrate".split(" ");
 const other = ["account","link","unlink","help"];
 const names = [...customer.map(x=>"vps."+x),...admin.map(x=>"admin."+x),...other];
 const id = (name,description,required=true) => ({name,description,required,type:4,min_value:1});
@@ -10,12 +10,13 @@ const member = {type:6,name:"customer",description:"Linked Discord member",requi
 const size = [id("cores","CPU cores",false),id("memory","RAM in MiB",false),id("disk","Total disk in GiB",false)];
 const days = { ...id("days","Duration in days"), max_value:36500 };
 const text = (name,description,required=true)=>({name,description,type:3,required,max_length:80});
-const aliases={"create":"create","add-resources":"resize","suspend-vps":"suspend","unsuspend-vps":"unsuspend","delete-vps":"delete","transfer-vps":"transfer","list-all":"list","renew-vps":"renew","audit-log":"logs","node":"nodes","userinfo":"user"};
+const aliases={"create-kvm":"create","create-lxc":"create","kvm-status":"kvm-status","vm-console":"vm-console","vm-snapshot":"vm-snapshot","vm-reinstall":"vm-reinstall","vm-resources":"vm-resources","vm-migrate":"vm-migrate","create":"create","add-resources":"resize","suspend-vps":"suspend","unsuspend-vps":"unsuspend","delete-vps":"delete","transfer-vps":"transfer","list-all":"list","renew-vps":"renew","audit-log":"logs","node":"nodes","userinfo":"user"};
 const params = {
   create:[member,text("name","Hostname"),{...id("template","Choose a saved template or supply an LXD image",false),autocomplete:true},
     {...text("image","LXD image instead of template",false),autocomplete:true},{...days,required:false},
     {...id("node","Optional LXD node override",false),autocomplete:true},...size,id("plan","Use a saved plan ID",false),{...id("swap","Swap MiB",false),min_value:0},id("rate","LXD network limit in Mbit/s",false),
     {name:"auto_renew",description:"LXD only, requires a positive duration",type:5,required:false}],
+  "vm-console":[server],"vm-snapshot":[server],"vm-reinstall":[server],"vm-resources":[server],"vm-migrate":[server],
   delete:[server], suspend:[server,text("reason","Reason",false)],unsuspend:[server],
   renew:[server,days],transfer:[server,member],resize:[server,...size,id("plan","Use a saved plan ID",false)],
   search:[text("query","Name or panel server ID")],user:[member],
@@ -87,6 +88,8 @@ function controls(ctx){
     try {
       const key=Object.hasOwn(aliases,i.commandName)?"admin."+aliases[i.commandName]:i.commandName+"."+i.options.getSubcommand(false);
       const u=permit(i,key),field=i.options.getFocused(true);
+      const kind=i.commandName==="create-kvm"?"vm":i.commandName==="create-lxc"?"container":undefined;
+      if(kind || key.startsWith("admin.vm-") || key==="admin.kvm-status")check(!u.staffOnly);
       const query=String(field.value).toLowerCase();
       let choices=[];
       if(field.name==="server"){
@@ -98,10 +101,10 @@ function controls(ctx){
           const plan=i.options.getInteger("plan");
           const specs=plan ? get("SELECT cores,memory,disk FROM bot_plans WHERE id=? AND guild=?",plan,settings().guild)
             : Object.fromEntries(["cores","memory","disk"].map(k=>[k,i.options.getInteger(k)]));
-          choices=ctx.images(i.options.getInteger("node"),specs).map(x=>({name:x.slice(0,100),value:x}));
+          choices=ctx.images(i.options.getInteger("node"),{...specs,kind}).map(x=>({name:x.slice(0,100),value:x}));
         }
         else {
-          const items=field.name==="template"?all("SELECT id,name FROM vm_templates"):
+          const items=field.name==="template"?all("SELECT id,name,lxd FROM vm_templates").filter(t=>!kind || t.lxd && (JSON.parse(t.lxd).kind==="vm")===(kind==="vm")):
             all("SELECT id,name,maintenance FROM nodes WHERE kind='normal' AND enabled=1");
           choices=items.map(x=>({name:("#"+x.id+" "+safe(x.name)+(x.maintenance?" · maintenance":"")).slice(0,100),value:x.id}));
         }
@@ -144,6 +147,8 @@ function controls(ctx){
         if(Object.hasOwn(aliases,key))key="admin."+aliases[key];
         if(require("./services").defs.some(d=>d.name===key))key="service."+key;
         args=Object.fromEntries((sub?i.options.data[0].options||[]:i.options.data).map(o=>[o.name,o.value]));
+        if(i.commandName==="create-kvm")args.kind="vm";
+        if(i.commandName==="create-lxc")args.kind="container";
       }else{
         const token=i.customId.slice(4), t=tickets.get(token);
         if(!i.guildId&&["home","plans","shared"].includes(token)){
@@ -213,9 +218,25 @@ function controls(ctx){
         key==="link"?"Sign in to the panel and connect Discord in Account Settings.":key==="unlink"?"Review your Discord connection and two-factor settings before unlinking.":safe(user.username)+" · "+user.role,[profile]);
       if(group==="admin") {
         const nodes=()=>ctx.nodes();
+        if(args.kind || op.startsWith("vm-") || op==="kvm-status")check(!user.staffOnly && user.role==="admin");
+        if(op==="kvm-status"){
+          const rows=all("SELECT id,name,maintenance,allow_vm FROM nodes WHERE kind='normal' AND enabled=1");
+          return respond("KVM readiness",rows.map(n=>{
+            const a=ctx.active(n.id),v=a?.host.vm;
+            const reason=n.maintenance?"Maintenance":!n.allow_vm?"Disabled":!a?"Offline":a.host.protocol<7?"Update agent":!v?.kvm?"KVM unavailable":!v.qemu?"QEMU unavailable":!v.tested?"Boot test required":"Ready";
+            return safe(n.name)+" · "+reason+" · "+(a?.items.filter(x=>x.type==="qemu").length||0)+" VMs";
+          }).join("\n"),[row(link("Node settings",url("/admin/nodes")))]);
+        }
+        if(op.startsWith("vm-")){
+          const guest=owned(user,args.server,true);
+          check(guest.lxd && guest.type==="qemu","Select a Normal Node KVM server.");
+          const mode={"vm-reinstall":"reinstall","vm-resources":"edit","vm-migrate":"tools","vm-snapshot":"tools"}[op];
+          const path=mode?"/servers/"+guest.id+"?vm="+mode:"/assets/normal-vga.html?id="+guest.id;
+          return respond("KVM · "+safe(guest.name),"Sign in to your panel to open this control. Changes require confirmation there.",[row(link("Open "+op.slice(3),url(path)))]);
+        }
         if(["nodes","resources"].includes(op))return respond("Infrastructure",(await nodes()).map(x=>x.line).join("\n"));
         if(op==="templates")return respond("Deployment templates",all("SELECT id,name,cores,memory,disk_size,lxd FROM vm_templates ORDER BY id DESC LIMIT 60")
-          .map(t=>"#"+t.id+" "+safe(t.name)+" · "+(t.lxd?"LXD":"Proxmox")+" · "+t.cores+" CPU / "+t.memory+" MiB / "+t.disk_size+" GiB").join("\n"),[row(link("Templates",url("/admin/templates")))]);
+          .map(t=>"#"+t.id+" "+safe(t.name)+" · "+(t.lxd?(JSON.parse(t.lxd).kind==="vm"?"KVM":"LXC"):"Proxmox")+" · "+t.cores+" CPU / "+t.memory+" MiB / "+t.disk_size+" GiB").join("\n"),[row(link("Templates",url("/admin/templates")))]);
         if(op==="logs")return respond("Recent actions",all("SELECT id,user_id,action,created_at FROM audit_logs ORDER BY id DESC LIMIT 25")
           .map(x=>x.created_at+" · "+safe(x.action)+" · actor "+(x.user_id||"system")).join("\n"),[row(link("Audit logs",url("/admin/logs")))]);
         if(["list","search","user"].includes(op)){

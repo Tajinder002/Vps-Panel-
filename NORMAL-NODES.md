@@ -1,6 +1,6 @@
 # ALPM with Normal Nodes
 
-One ALPM server manages Proxmox VE and multiple Linux hosts. A Normal Node runs LXD system containers that share its kernel. Use the original Proxmox flow to deploy full KVM virtual machines.
+One ALPM server manages Proxmox VE and multiple Linux hosts. Normal Nodes can run LXD system containers and, after a successful boot test, [KVM virtual machines](normal/KVM.md).
 
 ## Install the panel
 
@@ -81,7 +81,7 @@ lxc move "$name" --storage vpsquota &&
 
 ## Upgrading existing Normal Nodes
 
-Back up the panel and database, wait for operations to finish and update the panel first. On each host use **Nodes → View Details → New installation command** and run the generated command on that same host. It includes ALPM_REENROLL=1 and rotates the agent key. Old agents must be updated before deployment, limit edits or reinstall. Verify LXD storage and host disk separately in View Details.
+Back up the panel and database, wait for operations to finish and update the panel first. [Update the existing agent](normal/UPDATE.md) using **Copy agent update command**. Use **New installation command** for enrollment or intentional key rotation.
 
 If a previous installation created a 30 GiB pool, changing panel limits cannot grow it. Check the default profile with `lxc profile show default`, then inspect the named pool with `lxc storage show NAME` and `lxc storage info NAME`. Check available space on its backing filesystem, including room for host growth and snapshots. After backup, only for an LXD-managed loop pool, use [LXD's pool growth procedure](https://canonical.com/lxd/docs/v5.21/howto/storage_pools/#resize-a-storage-pool). Do not shrink a pool. Wait for updated stats before deploying.
 

@@ -32,12 +32,12 @@ a{color:#83ccff}#shellState{margin-right:auto}
     const $ = selector => document.querySelector(selector);
     const params = new URLSearchParams(location.search);
     const type = params.get("type"), id = params.get("id");
-    if (!["node","server"].includes(type) || !/^[1-9]\d*$/.test(id)) {
+    if (!["node","server","serial"].includes(type) || !/^[1-9]\d*$/.test(id)) {
       $("#shellState").textContent = "Invalid target. Open Terminal from your VPS panel.";
       return;
     }
     const host = type === "node";
-    document.title = $("h1").textContent = (host ? "Node · root #" : "VPS terminal #") + id;
+    document.title = $("h1").textContent = (host ? "Node · root #" : type==="serial" ? "Serial console #" : "VPS terminal #") + id;
     if (!window.Terminal) {
       $("#shellState").textContent = "Could not load xterm.js. Check panel dependencies and reload.";
       return;

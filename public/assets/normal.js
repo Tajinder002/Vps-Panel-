@@ -30,13 +30,13 @@ const Normal = (() => {
       }
       if (result.error) throw new Error(result.error);
       if (!result.pending) return result;
-      button.textContent = "Running · " + Math.max(0, Math.floor((Date.now()-result.started)/1000)) + "s";
+      button.textContent = (result.stage || "Running")+" · " + Math.max(0, Math.floor((Date.now()-result.started)/1000)) + "s";
     }
   }
   const branding = spec => `<div class="field">
     <label>Neofetch Host</label>
     <input name="neofetchHost" maxlength="48" value="${esc(spec.neofetchHost ?? "VIP Host")}" placeholder="Automatic detection">
-    <p class="small muted">Agent v6 installs Neofetch and sets the Host line for root. Leave blank to skip installation and use automatic detection.</p>
+    <p class="small muted">Agent v6 or later installs Neofetch and sets the Host line for root. Leave blank to skip installation and use automatic detection.</p>
   </div>`;
   const startup = (mode) => choice("startup", "After host reboot",
     opt("restore", "Restore previous power state", mode !== "off") +
@@ -127,7 +127,7 @@ const Normal = (() => {
   function imageManager(box, nodeId) {
     box.innerHTML = `<div class="page-head"><h3>OS image manager</h3>
       ${btn("Refresh catalog","refreshImages")}</div>
-      <p class="muted">Download an image to this host before deployment. Only unused private copies downloaded here can be removed.</p>
+      <p class="muted">Images prefixed with vm: are for KVM. Download an image to this host before deployment. Only unused private copies downloaded here can be removed.</p>
       <div class="form-grid"><div class="field"><label>Search images</label><input id="filterImages" placeholder="Debian, Ubuntu…"></div>
       ${choice("remoteOS","Available on this node","")}</div>
       ${btn("Download","downloadImage")} <span role="status" id="cacheStatus"></span>
@@ -184,7 +184,7 @@ const Normal = (() => {
     run("list");
   }
   async function details(c, n) {
-    c.innerHTML = `<div class="page-head"><div><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel" id="normalStats">Connecting…</section><section class="panel" id="imageManager" hidden></section>`;
+    c.innerHTML = `<div class="page-head"><div><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel vm-block" id="vmHealth"></section><section class="panel" id="normalStats">Connecting…</section><section class="panel" id="imageManager" hidden></section>`;
     const manager = $("#imageManager");
     $("#showImages").onclick = () => {
       manager.hidden = !manager.hidden;
@@ -227,12 +227,13 @@ const Normal = (() => {
         const current=version;
         const a = await api("/admin/nodes/" + n.id + "/details"),
           h = a.host;
+        Kvm.node($("#vmHealth"),n,a);
         if (!changing && version===current) mode(a.maintenance);
         box.innerHTML = h
-          ? `<h3>Online · ${a.items.length} containers · ${a.images.length} images</h3><div class="k2-stats-row">${[
+          ? `<h3>Online · ${a.items.filter(x=>x.type==="lxc").length} LXC · ${a.items.filter(x=>x.type==="qemu").length} KVM · ${a.images.length+(a.vmImages?.length||0)} images</h3><div class="k2-stats-row">${[
               ["CPU", (h.cpu * 100).toFixed(1) + "% of " + h.cpus + " cores"],
               ["RAM", formatBytes(h.mem) + " / " + formatBytes(h.maxmem)],
-              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 6 ? " · Neofetch enabled" : " · Update needed")],
+              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 7 ? " · KVM checks enabled" : " · Update needed")],
               ["Host root · free / total", h.hostTotal ? formatBytes(h.hostFree) + " / " + formatBytes(h.hostTotal) : "Update agent"],
               ["LXD pool · free / total", h.protocol < 2 ? "Update agent" : h.maxdisk ? formatBytes(h.freeDisk) + " / " + formatBytes(h.maxdisk) : "Unavailable · check LXD"],
               ["Configured VPS disks", a.allocated + " GiB"],
@@ -252,7 +253,7 @@ const Normal = (() => {
               )
               .join(
                 "",
-              )}</div>${h.protocol < 6 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
+              )}</div>${h.protocol < 7 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>"+(x.type==="qemu"?"KVM":"LXC")+" · alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
           : "Offline · Waiting for the agent to connect.";
       } catch (e) {
         box.textContent = e.message;
@@ -277,7 +278,7 @@ const Normal = (() => {
   systemctl restart alpm-node
   systemctl is-active alpm-node
 )`;
-    return `<p>Update the agent for Neofetch branding and owner prompts. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
+    return `<p>Update the agent for KVM support, Neofetch branding and owner prompts. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
       <button type="button" class="btn ghost" data-copy="${esc(cmd)}">Copy agent update command</button>`;
   }
   function shell(type, id) {
@@ -295,7 +296,7 @@ const Normal = (() => {
       (hasPve
         ? '<a class="btn ghost" href="/admin/create-vps">Proxmox VE</a>'
         : "") +
-      '<a class="btn ghost" href="/admin/create-vps?normal=0">Normal Node · LXD</a></div><div id="deployPanel"></div>';
+      '<a class="btn ghost" href="/admin/create-vps?normal=0">Normal Node · LXC</a><a class="btn vm-primary" href="/admin/create-vps?normal=0&kind=vm">Normal Node · KVM</a></div><div id="deployPanel"></div>';
     const box = $("#deployPanel");
     if (hasPve && mode === null) return pve(box, target);
     const d = await api("/admin/servers/normal");
@@ -303,10 +304,11 @@ const Normal = (() => {
       (x) => x.id === Number(query.get("template")),
     );
     const spec = template ? JSON.parse(template.lxd) : {};
+    const vm = template ? spec.kind==="vm" : query.get("kind")==="vm";
     const sel = template?.node_id || Number(mode);
-    box.innerHTML = `<section class="panel"><h2>Deploy Linux container</h2><p>Automatic placement uses available capacity on nodes with the selected image.</p><form id="normalDeploy">
+    box.innerHTML = `<section class="panel"><h2>${vm?"Deploy KVM virtual machine":"Deploy Linux container"}</h2><p>Automatic placement uses available capacity on nodes with the selected image.</p><form id="normalDeploy">
  <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
- ${limits(spec)}${startup(spec.startup)}${branding(spec)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
+ ${limits(vm?{cores:2,memory:2048,disk:20,...spec}:spec)}${vm?Kvm.advanced(spec,false):""}${startup(spec.startup)}${branding(spec)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
  ${renew(false)}<label><input type="checkbox" id="templateOnly" style="width:auto"> Template only · ignore current capacity</label><p id="osAvailability" role="status"></p><div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save the image, resources and startup policy. Edit or deploy saved specs from Templates.</p></form></section>`;
     const form = $("#normalDeploy");
     if (template) {
@@ -327,9 +329,9 @@ const Normal = (() => {
         </div>`);
       if (ips.length && !free.length) form.dataset.exhausted = "1";
     }
-    bindDeployment(form, spec);
+    bindDeployment(form, spec, false, undefined, vm ? Kvm.bind(form,d.nodes,spec) : null);
   }
-  function bindDeployment(f, spec, templateMode = false, templateId) {
+  function bindDeployment(f, spec, templateMode = false, templateId, updateVm) {
     const image = f.elements.image;
     const status = f.querySelector("#osAvailability");
     const create = !templateMode && f.querySelector("button[type=submit]");
@@ -354,6 +356,7 @@ const Normal = (() => {
       timer = setTimeout(async () => {
         if (!f.isConnected || submitting) return;
         const params = new URLSearchParams();
+        if (updateVm) params.set("kind","vm");
         if (templateMode || templateOnly.checked) params.set("template","1");
         if (f.elements.neofetchHost?.value.trim()) params.set("neofetchHost","1");
         for (const key of ["nodeId","cores","memory","disk"])
@@ -364,9 +367,10 @@ const Normal = (() => {
           const current = [...image.options].slice(1).map(x=>x.value);
           if (image.disabled || JSON.stringify(current)!==JSON.stringify(images)) {
             image.innerHTML = opt("", images.length ? "Select an OS" : "No available OS") +
-              images.map(x=>opt(x,x,x===preferred)).join("");
+              images.map(x=>opt(x,x.replace(/^vm:/,"Linux · ").replace(/^iso:/,"ISO · "),x===preferred)).join("");
           }
           image.disabled = !images.length;
+          if(updateVm)updateVm();
           status.textContent = reason || (preferred && !images.includes(preferred)
             ? "The previous OS is unavailable. Choose another." : "");
         } catch (err) {
@@ -391,6 +395,11 @@ const Normal = (() => {
       ++version;
       buttons();
       try {
+        if(updateVm) {
+          b.kind="vm";
+          for(const k of ["secureBoot","tpm","cloudInit"]) b[k]=!!b[k];
+          if(button.id==="saveNormal") {delete b.ipv4;delete b.ipv6;delete b.sshKey;}
+        }
         b.autoRenew = !!b.autoRenew;
         b.saveTemplate = button.id === "saveNormal";
         if (templateId) b.updateTemplateId = templateId;
@@ -405,14 +414,19 @@ const Normal = (() => {
   }
   async function manage(id, reinstall = false) {
     const url = "/servers/" + id + "/",
-      { spec: d, images, autoRenew } = await api(url + "normal");
+      { spec: d, images, autoRenew, listeners=[], addresses=[] } = await api(url + "normal");
     const admin = state.user.role === "admin";
     const box = $("#normalManage");
     if (!box) return;
+    const vm=d.kind==="vm";
+    if (reinstall && d.iso) {
+      box.innerHTML=`<div class="vm-block"><h3>Reinstall from ISO</h3><p>Back up the disk and stop the VM. ${admin?"Use VM tools to mount a boot ISO, then start the VM and open Display.":"Ask your administrator to mount installation media."} Reinstalling can erase files.</p>${Kvm.links(id,admin)}</div>`;
+      return;
+    }
     if (reinstall) {
-      box.innerHTML = `<form class="panel" id="nReinstall"><h3>Reinstall Linux</h3><p>This permanently erases container data. Back up important files first.</p>${choice("image", "Image", images.map((x) => opt(x, x, x === d.image)).join(""))}${pwd()}${submit("Erase and reinstall")}</form>`;
+      box.innerHTML = `<form class="panel" id="nReinstall"><h3>Reinstall Linux</h3><p>This permanently erases guest data. Back up important files first.</p>${choice("image", "Image", images.map((x) => opt(x, x, x === d.image)).join(""))}${pwd()}${submit("Erase and reinstall")}</form>`;
       bind($("#nReinstall"), async (b, button) => {
-        if (confirm("Erase all container files and reinstall?")) {
+        if (confirm("Erase all guest files and reinstall?")) {
           await tracked(url + "reinstall", b, button);
           location.reload();
         }
@@ -420,7 +434,12 @@ const Normal = (() => {
       return;
     }
     const users = admin ? (await api("/admin/servers/normal")).users : [];
-    box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3>${d.ipv4 ? `<p>Private IPv4 <code>${esc(d.ipv4)}</code></p>` : ""}<p>Start the VPS before changing its password.</p><form id="nPassword">${pwd()}${submit("Change password")}</form>
+    box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.iso?"Manual installation":d.username)}</h3>
+ ${vm?`<div class="vm-block"><div class="vm-head"><span class="vm-badge">KVM · UEFI</span>${Kvm.links(id,admin)}</div>
+ <p>${d.iso?"Use Display to finish the installation. Eject installation media in VM tools. For Windows, configure RDP inside a supported edition.":"Linux terminal and password changes require a running LXD guest agent."}</p>
+ <p>Addresses · ${esc(addresses.join(", ")||"No guest addresses reported")}</p>
+ ${d.loginPending?'<p class="vm-warn">Guest login setup is pending. Once the guest agent starts, set a password below.</p>':""}
+ ${d.networkPending?'<p class="vm-warn">The guest has not confirmed its reserved address. Check DHCP in the guest.</p>':""}</div>`:""}${d.ipv4 ? `<p>Reserved IPv4 <code>${esc(d.ipv4)}</code></p>` : ""}<p id="passwordNote">Start the VPS before changing its password.</p><form id="nPassword">${pwd()}${submit("Change password")}</form>
  ${
    admin
      ? `<hr><form id="nNeofetch">
@@ -428,13 +447,15 @@ const Normal = (() => {
        ${d.neofetchPending ? '<p role="alert">Neofetch setup is incomplete. Check network access and available disk space, then apply the label again.</p>' : ""}
        ${branding(d)}${submit("Apply Neofetch Host")}
        <p class="small muted">Apply while the VPS is running. No restart needed.</p>
-     </form><hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
+     </form><hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running guest. Disk size can only increase.</p>${limits(d)}${vm?Kvm.io(d):""}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
  <hr><form id="nOwner">${choice("userId", "Transfer ownership", options(users))}${submit("Transfer VPS")}</form>
- <hr><h3>Port forwarding</h3><p>Opens the node port on all interfaces of the chosen family. Upstream NAT and firewalls still apply.</p>
- ${d.ports.map((p, i) => `<p>${p.proto} · IPv${p.ipv6 ? 6 : 4} · ${p.host} → ${p.guest} ${btn("Remove", "drop" + i)}</p>`).join("")}
- <form id="nForward"><div class="form-grid">${choice("proto", "Protocol", opt("tcp", "TCP") + opt("udp", "UDP"))}${choice("family", "Listen on", opt("4", "IPv4") + opt("6", "IPv6"))}${field("host", "Node port", "", "number", "min=1024 max=65535")}${field("guest", "Container port", "", "number", "min=1 max=65535")}</div>${submit("Add forward")}</form>`
+ <hr><h3>Port forwarding</h3><p>${vm?"NAT forwarding requires a reserved guest IPv4 and a compatible LXD network. Use port 0 to allocate automatically. SSH uses TCP 22 and RDP uses TCP 3389.":"Opens the node port on all interfaces of the chosen family."} Upstream NAT and firewalls still apply.</p>
+ ${d.ports.map((p, i) => `<p>${p.proto} · IPv${p.ipv6 ? 6 : 4} · ${esc(p.listen||"")} ${p.host} → ${p.guest} ${btn("Remove", "drop" + i)}</p>`).join("")}
+ <form id="nForward"><div class="form-grid">${choice("proto", "Protocol", opt("tcp", "TCP") + opt("udp", "UDP"))}${vm?choice("listen","Node IPv4",listeners.map(x=>opt(x,x)).join("")):choice("family", "Listen on", opt("4", "IPv4") + opt("6", "IPv6"))}${field("host", "Node port", vm?0:"", "number", vm?"min=0 max=65535":"min=1024 max=65535")}${field("guest", "Guest port", "", "number", "min=1 max=65535")}</div>${submit("Add forward")}</form>`
      : ""
  }</div>`;
+    if(vm && admin) $("#nEdit").elements.swap.closest(".field").hidden=true;
+    if(d.iso) for (const k of ["#nPassword","#nNeofetch","#passwordNote"]) if($(k))$(k).hidden=true;
     for (const op of admin
       ? ["Password", "Edit", "Forward", "Owner", "Neofetch"]
       : ["Password"])
@@ -513,20 +534,21 @@ const Normal = (() => {
     }
   }
 
-  async function templateModal(id) {
+  async function templateModal(id, vm=false) {
     const d = await api("/admin/servers/normal");
     const template = d.templates.find(t => t.id === Number(id));
     if (id && !template) throw new Error("This template no longer exists.");
     const spec = template ? JSON.parse(template.lxd) : {};
     const sel = template?.node_id || 0;
-    showModal(`${heading(template ? "Edit LXD Template" : "Create LXD Template")}
+    if (template) vm=spec.kind==="vm";
+    showModal(`${heading((template?"Edit ":"Create ")+(vm?"KVM":"LXD")+" Template")}
       <form id="normalTemplate">
        <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Template name", template?.name || "", "text", "minlength=2 maxlength=63")}</div>
-      ${limits(spec)}${startup(spec.startup)}${branding(spec)}
+      ${limits(vm?{cores:2,memory:2048,disk:20,...spec}:spec)}${vm?Kvm.advanced(spec,true):""}${startup(spec.startup)}${branding(spec)}
       <p id="osAvailability" role="status"></p>
       <div class="actions"><button class="btn primary" type="submit" id="saveNormal">Save Template</button>
       <button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
-    bindDeployment($("#normalTemplate"), spec, true, template?.id);
+    bindDeployment($("#normalTemplate"), spec, true, template?.id, vm ? Kvm.bind($("#normalTemplate"),d.nodes,spec) : null);
   }
   return { add, edit, details, deploy, shell, manage, templateModal, poolModal };
 })();

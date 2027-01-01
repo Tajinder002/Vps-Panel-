@@ -16,7 +16,7 @@ If you cannot use the copy button, run the following as root on each enrolled No
   tmp=$(mktemp ./agent-update.XXXXXX)
   trap 'rm -f "$tmp"' EXIT
   curl -fsS --proto '=https' --max-time 90 "$(cat panel)/normal/agent" -o "$tmp"
-  grep -q 'protocol=6,' "$tmp" || { echo "Update the panel first"; exit 1; }
+  grep -q 'protocol=7,' "$tmp" || { echo "Update the panel first"; exit 1; }
   /usr/bin/python3 -m py_compile "$tmp"
   cp -p agent.py agent.py.previous
   mv "$tmp" agent.py
@@ -29,7 +29,7 @@ If this update fails to start, restore the saved agent with `cd /opt/alpm-node &
 
 ## Automatic Neofetch setup
 
-New nodes enrolled from this branch get agent v6 automatically. Update existing agents once using the steps above. No database migration or new environment variables are needed.
+New nodes enrolled from this branch get [agent v7 with KVM support](KVM.md) automatically. Update existing agents once using the steps above. The panel applies additive database updates on startup. Keep your existing environment variables.
 
 Creating or reinstalling an LXD VPS sets the Host line in root’s Neofetch configuration to **VIP Host** by default. Set a different **Neofetch Host** on the template or creation form if needed. Clear it to skip the automatic installation and use standard detection. This changes the displayed model only. It leaves the hostname, virtualization and account permissions alone.
 
@@ -39,11 +39,11 @@ Existing VPSs stay unchanged until an admin applies the setting or reinstalls th
 
 ## Using the pool
 
-1. Open **VM Templates → Create Template → Normal Node · LXD**. Choose a node, OS and resources, and save. You can also use an existing LXD template.
+1. Open **VM Templates → Create Template → Normal Node · LXC** or **Normal Node · KVM**. Choose a node, OS and resources, and save. You can also use an existing LXD template.
 2. Open **Manage IPs** on the template card. Check the displayed bridge subnet. Enter free private IPv4 addresses separated by commas or newlines. Use the managed DHCP-enabled bridge attached to the default profile's eth0.
 3. Use **Deploy VPS** on that card. Choose automatic allocation or select an available address. A nonempty pool with no free addresses blocks deployment. An empty pool keeps ordinary DHCP.
 4. The panel releases the reservation after VPS deletion. To move a template to another node, first clear the pool. A live VPS keeps its address.
 
 The pool does not provision public IPs. Use your existing port forwarding for external access. Keep addresses reserved for the pool outside the dynamic DHCP range where possible. Adding a free address to the panel alone does not reserve it in LXD until deployment. If a lease conflicts or the guest fails to acquire the selected address, check the bridge and DHCP configuration before retrying.
 
-Once **Agent protocol** shows **v6**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.
+Once **Agent protocol** shows **v7**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.

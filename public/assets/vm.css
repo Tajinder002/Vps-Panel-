@@ -1,0 +1,26 @@
+.vm-badge,.vm-check{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border:1px solid #9776ff55;background:#9670ff15;color:#ac91ff;border-radius:7px;font-weight:600;font-size:12px}
+.vm-badge.lxc{color:#38bdf8;border-color:#38bdf855;background:#38bdf811}
+.vm-head,.vm-line,.vm-group{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.vm-head,.vm-line{justify-content:space-between}
+.vm-head h2,.vm-head h3,.vm-line p{margin:0}
+.vm-block{margin:16px 0;border-radius:12px;border:1px solid var(--line);padding:18px;background:linear-gradient(110deg,#9463f90a,transparent)}
+.vm-block h3{font-size:15px;font-weight:650}
+.vm-block p,.vm-note{color:var(--muted);line-height:1.6;font-size:13px;overflow-wrap:anywhere}
+.vm-block input[type=checkbox]{width:auto;accent-color:#9774ed;vertical-align:middle}
+.vm-block select,.vm-block input:not([type=checkbox]){min-width:0;max-width:100%}
+.vm-block details{padding-top:10px;border-top:1px solid var(--line);margin-top:12px}
+.vm-block summary{cursor:pointer;padding:6px 0;font-size:14px;font-weight:600}
+.vm-block .vm-check{border-color:#f59e0b4d;color:#e9a839;background:#d9900011}
+.vm-block .vm-check.ok{color:#26be8b;border-color:#26be8b55;background:#26be8b13}
+.vm-check:before{content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+.vm-block progress{width:100%;accent-color:#a78bfa}
+.vm-block .vm-line{border-top:1px solid var(--line);padding-top:10px;overflow-wrap:anywhere}
+.vm-block .vm-line>span{min-width:0;flex:1 1 150px}
+.vm-block .vm-warn{color:#eda43d}
+.vm-block .btn,.vm-group .btn{white-space:normal}
+.vm-block [hidden]{display:none!important}
+.vm-block .vm-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:12px}
+.vm-block .field{min-width:0}
+.vm-block .btn.vm-primary,.btn.vm-primary{background:#8056d9;border-color:#9068e6;color:#fff}
+.vm-block .btn.vm-primary:hover,.btn.vm-primary:hover{background:#7146c7}
+@media(max-width:600px){.vm-block{padding:12px}.vm-block .vm-head .actions{width:100%}.vm-block .vm-line>.actions{width:100%}}

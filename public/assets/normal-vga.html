@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KVM display</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100dvh;display:flex;flex-direction:column;color:#eeeef4;background:#09090d;font:14px system-ui}
+header,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding:12px 18px;background:#141419}
+header{border-bottom:1px solid #272731}footer{border-top:1px solid #272731;color:#aaa9bc}
+strong{margin-right:auto}button,a{font:inherit;color:inherit;border-radius:8px;padding:8px 12px;background:#1c1c25;border:1px solid #333342;cursor:pointer;text-decoration:none}
+button:hover,a:hover{background:#292537;border-color:#9976ea}button:disabled{opacity:.4}main{flex:1;overflow:auto;min-height:0;position:relative}
+#screen{width:max-content;margin:auto;outline:none;position:relative}canvas{display:block;touch-action:none;outline:none}
+#status{margin-right:auto}#state{color:#b699ff}#messages,#dump{display:none}
+@media(max-width:600px){header,footer{padding:8px;font-size:12px}button,a{padding:7px}strong{width:100%}}
+</style>
+<header><strong>Virtual display &nbsp; <span id="state">KVM</span></strong>
+<button id="cad" disabled>Ctrl + Alt + Del</button><button id="full">Full screen</button><button id="retry">Reconnect</button></header>
+<main><div id="screen" tabindex="0"></div></main>
+<footer><span id="status" role="status">Connecting to your VM…</span><a id="serial">Serial console</a></footer>
+<div id="messages"></div><div id="dump"></div>
+<script type="module">
+const $=id=>document.getElementById(id);
+const id=new URLSearchParams(location.search).get("id");
+let connection;
+$("retry").onclick=()=>location.reload();
+$("full").onclick=async()=>{
+  try {
+    if(document.fullscreenElement)await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  }catch{$("status").textContent="This browser cannot enter full screen."}
+};
+function failed(reason){
+  $("status").textContent=reason;
+  $("cad").disabled=true;
+}
+async function open(){
+  if(!/^[1-9]\d*$/.test(id))return failed("Choose a VM from the panel.");
+  $("serial").href="/assets/normal-terminal.html?type=serial&id="+id;
+  $("state").textContent="KVM #"+id;
+  let spice;
+  try {spice=await import("/assets/spice/src/main.js");}
+  catch{return failed("Web display unavailable. Ask the panel administrator to install spice-html5 with ES modules.");}
+  const group=crypto.randomUUID().replaceAll("-","");
+  const uri=(location.protocol==="https:"?"wss:":"ws:")+"//"+location.host+"/ws/normal/vga/"+id+"/"+group;
+  const disconnect=()=>failed("Display disconnected. Check the VM power, node agent and panel session.");
+  connection=new spice.SpiceMainConn({uri,screen_id:"screen",message_id:"messages",dump_id:"dump",password:"",
+    onerror:disconnect,onsuccess:()=>{
+      $("status").textContent="Connected · Click the display for keyboard input";
+      $("cad").disabled=typeof spice.sendCtrlAltDel!=="function";
+    }});
+  $("cad").onclick=()=>spice.sendCtrlAltDel(connection);
+  $("screen").addEventListener("pointerdown",()=>{$("screen").querySelector("canvas")?.focus();});
+  // Translate a single-finger tap or drag for SPICE clients that only listen to mouse events.
+  for(const [from,to] of [["touchstart","mousedown"],["touchmove","mousemove"],["touchend","mouseup"],["touchcancel","mouseup"]]){
+    $("screen").addEventListener(from,e=>{
+      if(e.touches.length>1)return;
+      const p=e.changedTouches[0];
+      if(!p)return;
+      e.preventDefault();
+      const opts={clientX:p.clientX,clientY:p.clientY,bubbles:true,button:0,buttons:to==="mouseup"?0:1};
+      if(to==="mousedown")e.target.dispatchEvent(new MouseEvent("mousemove",opts));
+      e.target.dispatchEvent(new MouseEvent(to,opts));
+    },{passive:false});
+  }
+}
+window.addEventListener("pagehide",()=>connection?.stop());
+open().catch(()=>failed("Could not initialize the viewer. Use HTTPS and check the panel's SPICE installation."));
+</script></html>

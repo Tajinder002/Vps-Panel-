@@ -118,9 +118,9 @@ function install({app,db,snapshot,eligibleImages,waitTask,admin,auth,pageAdmin,a
     if(eligibleImages) return [...new Set(eligibleImages(nodeId,options))].filter(x=>x.length<=80).sort();
     const list=all("SELECT id FROM nodes WHERE kind='normal' AND enabled=1 AND maintenance=0");
     return [...new Set(list.filter(x=>!nodeId || x.id===nodeId)
-      .flatMap(x=>active(x.id)?.images||[]))].filter(x=>x.length<=80).sort();
+      .flatMap(x=>(options?.kind==="vm"?active(x.id)?.vmImages:active(x.id)?.images)||[]))].filter(x=>x.length<=80).sort();
   }
-  const ctx={get,all,run,images,settings,log,channel:send,send,dm,metrics,nodes,action,client:()=>client,problem};
+  const ctx={get,all,run,images,active,settings,log,channel:send,send,dm,metrics,nodes,action,client:()=>client,problem};
   const reviews=review({...ctx,progress,linked:id=>bot.linked(id)});
   const extra=require("./services");
   const services=extra.services({...ctx,db,active,snapshot,waitTask,pve,getNode,endpoint,ensure});

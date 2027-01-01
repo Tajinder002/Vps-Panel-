@@ -7,7 +7,7 @@ function privateIPv4(ip) {
 
 module.exports = function installPools({app, admin, db, active, call, wrap, check, audit}) {
   const query = sql => db.prepare(sql);
-  const template = id => query("SELECT id,node_id FROM vm_templates WHERE id=? AND lxd IS NOT NULL").get(id);
+  const template = id => query("SELECT id,node_id,lxd FROM vm_templates WHERE id=? AND lxd IS NOT NULL").get(id);
   const used = id => query("SELECT 1 FROM template_ips WHERE template_id=? AND status='used'").get(id);
   const list = id => query("SELECT id,ip_address,status,assigned_server_name FROM template_ips WHERE template_id=? ORDER BY id").all(id);
   const requireAgent = node => check(active(node)?.host.protocol >= 4,
@@ -37,6 +37,7 @@ module.exports = function installPools({app, admin, db, active, call, wrap, chec
   }));
   app.post(path, admin, wrap(async (req,res) => {
     const t = find(req);
+    check(!JSON.parse(t.lxd).network,"IP pools use the default bridge. Edit this template first.");
     const addresses = [...new Set(String(req.body.ips || "").trim().split(/[\s,]+/))];
     check(addresses.length <= 256 && addresses.every(privateIPv4),
       "Enter 1–256 private IPv4 addresses separated by commas or new lines.");

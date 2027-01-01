@@ -45,6 +45,280 @@ def managed(n):
         raise ValueError("Unmanaged instance")
 
 
+# VM resources live on the node. Never accept file paths or raw QEMU flags.
+import shutil
+import socket
+VM_TEST = Path("vm-boot-ok")
+MEDIA = Path("/var/snap/lxd/common/alpm-iso" if Path("/var/snap/lxd/common").is_dir() else "/var/lib/alpm-iso")
+BACKUPS = Path("vm-backups").absolute()
+vm_cache = (0, {})
+
+
+def media_path(name):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,94}\.iso", name, re.I):
+        raise ValueError("Use a simple .iso filename")
+    return MEDIA / name
+
+
+def media_files():
+    if not MEDIA.is_dir():
+        return []
+    return [p.name for p in MEDIA.iterdir() if p.is_file() and not p.is_symlink()
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,94}\.iso", p.name, re.I)]
+
+
+def media_job(d):
+    MEDIA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    file = media_path(d["name"])
+    if d["action"] == "remove":
+        if file.name not in media_files():
+            raise ValueError("Unknown ISO")
+        for row in read("list"):
+            if any(v.get("source") == str(file) for v in row["expanded_devices"].values()):
+                raise ValueError("Eject the ISO before removing it")
+        file.unlink()
+        return "OK"
+    ref = d["ref"]
+    if not re.fullmatch("[a-f0-9]{32}", ref):
+        raise ValueError("Bad upload ID")
+    tmp = MEDIA / ("." + ref + ".part")
+    if d["action"] == "abort":
+        tmp.unlink(missing_ok=True)
+        return "OK"
+    if file.exists():
+        raise ValueError("ISO already exists")
+    pos = int(d["offset"])
+    if pos == 0:
+        for partial in MEDIA.glob(".*.part"):
+            if (re.fullmatch(r"\.[0-9a-f]{32}\.part",partial.name)
+                    and partial.stat().st_mtime < time.time() - 86400):
+                partial.unlink(missing_ok=True)
+    if d["action"] == "finish":
+        if pos != tmp.stat().st_size or pos < 34816:
+            raise ValueError("Incomplete disk image")
+        with tmp.open("rb") as stream:
+            stream.seek(32768)
+            if not any(stream.read(2048)[1:6] in (b"CD001", b"BEA01", b"NSR02", b"NSR03") for _ in range(16)):
+                raise ValueError("Expected ISO 9660 or UDF media")
+        os.link(tmp, file)
+        tmp.unlink()
+        return "OK"
+    block = base64.b64decode(d["chunk"], validate=True)
+    if pos<0 or not (0 < len(block) <= 2*2**20) or pos + len(block) > 16 * 2**30 or shutil.disk_usage(MEDIA).free < len(block) + 2**30:
+        raise ValueError("Insufficient ISO space")
+    if pos and not tmp.is_file():
+        raise ValueError("Upload expired. Start again")
+    with tmp.open("ab" if pos else "xb") as stream:
+        if stream.tell() != pos:
+            raise ValueError("Unexpected upload offset")
+        stream.write(block)
+    return pos + len(block)
+
+
+def vm_capabilities(force=False):
+    global vm_cache
+    if not force and time.monotonic() - vm_cache[0] < 30 and vm_cache[1]:
+        return vm_cache[1]
+    info = json.loads(lxc("query", "/1.0"))
+    env = info.get("environment", {})
+    drivers = [k.strip() for k in env.get("driver", "").split("|")]
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    ready = kvm and "qemu" in drivers
+    signature = "|".join([env.get("certificate_fingerprint", ""), env.get("driver_version",""),
+                           env.get("server_version",""), platform.release()])
+    tested = ready and VM_TEST.exists() and VM_TEST.read_text() == signature
+    bridges = []
+    try:
+        for net in read("network", "list"):
+            if net.get("managed") and net.get("type") == "bridge":
+                cfg = net.get("config", {})
+                bridges.append(dict(name=net["name"], ipv4=cfg.get("ipv4.address","none"),
+                                    ipv6=cfg.get("ipv6.address","none"), nat=cfg.get("ipv4.nat")=="true"))
+    except Exception:
+        pass
+    vm_cache = (time.monotonic(), dict(kvm=kvm, qemu="qemu" in drivers, tested=tested,
+        arch=platform.machine(), fingerprint=env.get("certificate_fingerprint",""),
+        firmware=any(Path(p).is_dir() for p in ("/usr/share/OVMF","/usr/share/AAVMF","/snap/lxd/current/share/qemu")),
+        tpm=bool(shutil.which("swtpm") or Path("/snap/lxd/current/bin/swtpm").exists()),
+        signature=signature,bridges=bridges, isos=sorted(media_files()),
+        ips=[a.address for addrs in psutil.net_if_addrs().values() for a in addrs
+             if a.family == socket.AF_INET and not ipaddress.ip_address(a.address).is_loopback]))
+    return vm_cache[1]
+
+
+def test_vm():
+    info = vm_capabilities(True)
+    if not info["kvm"] or not info["qemu"]:
+        raise ValueError("KVM access and the LXD QEMU driver are required")
+    name = "alpm-probe-" + uuid.uuid4().hex[:12]
+    VM_TEST.unlink(missing_ok=True)
+    info["tested"] = False
+    lxc("init", "--vm", "--empty", name, "-c", "limits.cpu=1", "-c", "limits.memory=512MiB",
+        "-c", "boot.autostart=false", "-d", "root,size=2GiB")
+    try:
+        lxc("start", name)
+        time.sleep(3)
+        if json.loads(lxc("query", "/1.0/instances/"+name+"/state"))["status"] != "Running":
+            raise ValueError("Test VM exited before the firmware check finished")
+    finally:
+        lxc("delete", name, "--force")
+    VM_TEST.write_text(info["signature"])
+    return vm_capabilities(True)
+
+
+def iso_device(name, priority=1):
+    if name not in media_files():
+        raise ValueError("ISO is missing on this node")
+    return {"type":"disk", "source":str(media_path(name)), "readonly":"true", "boot.priority":str(priority)}
+
+
+def vm_config(cfg, d):
+    devices, c = cfg["devices"], cfg["config"]
+    root, nic = devices["root"], devices["eth0"]
+    c.setdefault("user.alpm.id",uuid.uuid4().hex)
+    c["security.secureboot"] = "true" if d.get("secureBoot") else "false"
+    if d.get("tpm"):
+        devices["panel-tpm"] = {"type":"tpm"}
+    for key in ("read","write"):
+        rate = int(d.get(key+"Rate") or 0)
+        if rate:
+            root["limits."+key] = str(rate)+"MB"
+        else:
+            root.pop("limits."+key,None)
+    root["boot.priority"] = "5"
+    if d.get("network"):
+        nic["network"] = d["network"]
+        nic.pop("parent",None)
+        nic.pop("nictype",None)
+    if d.get("ipv6") and nic.get("ipv6.address") != d["ipv6"]:
+        network = nic.get("network")
+        if not network:
+            raise ValueError("IPv6 reservations require a managed bridge")
+        bridge = json.loads(lxc("query","/1.0/networks/"+network))["config"]
+        gateway = ipaddress.IPv6Interface(bridge.get("ipv6.address","none"))
+        address = ipaddress.IPv6Address(d["ipv6"])
+        if (address not in gateway.network or address in (gateway.ip,gateway.network.network_address)
+                or bridge.get("ipv6.dhcp.stateful") != "true"):
+            raise ValueError("Choose a free IPv6 on a stateful DHCPv6 bridge")
+        for row in read("list"):
+            if row["name"] == c.get("user.alpm"):
+                continue
+            for other in row.get("expanded_devices",{}).values():
+                if other.get("network") == network and other.get("ipv6.address") == str(address):
+                    raise ValueError("IPv6 is already assigned on this bridge")
+        nic["ipv6.address"] = str(address)
+    if d.get("iso"):
+        devices["panel-cd"] = iso_device(d["iso"], 10)
+    if d.get("drivers"):
+        devices["panel-drivers"] = iso_device(d["drivers"])
+    if d.get("cloudInit") and not d.get("iso"):
+        data = {"hostname":d["name"],"manage_etc_hosts":True}
+        if d.get("sshKey"):
+            data["ssh_authorized_keys"] = [d["sshKey"]]
+        c["cloud-init.user-data"] = "#cloud-config\n" + json.dumps(data)
+
+
+def keep_vm_policy(n, policy):
+    # Disk recovery must not restore an obsolete port mapping or resource limit.
+    if not policy.get("config", {}).get("user.alpm.id"):
+        return
+    current = read("config", "show", n)
+    if current["config"].get("user.alpm.id") != policy["config"]["user.alpm.id"]:
+        raise RuntimeError("VM identity changed during recovery")
+    current["devices"] = policy["devices"]
+    current["config"] = {**{k:v for k,v in current["config"].items() if k.startswith("volatile.")},
+                         **{k:v for k,v in policy["config"].items() if not k.startswith("volatile.")}}
+    lxc("config","edit",n,stdin=json.dumps(current))
+
+
+def lifecycle(n, op, d):
+    managed(n)
+    guest_id = lxc("config","get",n,"user.alpm.id").strip()
+    if not re.fullmatch("[0-9a-f]{32}",guest_id):
+        raise ValueError("Missing VM identity")
+    if op == "inventory":
+        snaps = read("list",n)
+        row = next(x for x in snaps if x["name"] == n)
+        devices = row["expanded_devices"]
+        return dict(identity=guest_id,snapshots=[s["name"].split("/")[-1][6:] for s in row.get("snapshots") or []
+                              if s["name"].split("/")[-1].startswith("panel-")],
+                    media={k:Path(v["source"]).name for k,v in devices.items()
+                           if k in ("panel-cd","panel-drivers")},
+                    backups=[{"name":p.stem,"size":p.stat().st_size} for p in (BACKUPS/guest_id).glob("*.tar")])
+    if json.loads(lxc("query", "/1.0/instances/"+n+"/state"))["status"] != "Stopped":
+        raise ValueError("Stop the VM first")
+    if op == "retire":
+        previous = "recovery-"+uuid.uuid4().hex[:12]
+        lxc("config","set",n,"boot.autostart","false")
+        lxc("move",n,previous)
+        return {"retained":previous}
+    if op == "media":
+        cfg = read("config","show",n)
+        key = "panel-drivers" if d.get("drivers") else "panel-cd"
+        if d["name"]:
+            cfg["devices"][key] = iso_device(d["name"],10 if d.get("boot") else 1)
+        else:
+            cfg["devices"].pop(key,None)
+        lxc("config","edit",n,stdin=json.dumps(cfg))
+        return "OK"
+    if op == "migrate":
+        remote = d["remote"]
+        if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,40}",remote) or remote=="local":
+            raise ValueError("Select a trusted LXD remote")
+        target = json.loads(lxc("query",remote+":/1.0"))["environment"]
+        if not d.get("fingerprint") or target.get("certificate_fingerprint") != d["fingerprint"]:
+            raise ValueError("The configured LXD remote does not match the destination node")
+        if lifecycle(n,"inventory",{})["media"]:
+            raise ValueError("Eject all media before migrating")
+        lxc("copy",n,remote+":"+n,"-c","boot.autostart=false",timeout=1800)
+        return "OK"
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,29}",d["label"]):
+        raise ValueError("Invalid recovery label")
+    label = d["label"]
+    if op == "dropSnapshot":
+        lxc("delete",n+"/panel-"+label)
+        return "OK"
+    directory = BACKUPS/guest_id
+    directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    archive = directory/(label+".tar")
+    if op == "backup":
+        if archive.exists():
+            raise ValueError("Backup already exists")
+        size = int(lxc("config","get",n,"user.disk").strip())
+        if shutil.disk_usage(directory).free < (size+1)*2**30:
+            raise ValueError("Insufficient backup space. Reserve the virtual disk size plus 1 GiB")
+        temp = directory/(uuid.uuid4().hex+".partial")
+        try:
+            lxc("export", n, str(temp), "--instance-only", "--compression=none",timeout=1800)
+            temp.rename(archive)
+        finally:
+            temp.unlink(missing_ok=True)
+    elif op == "dropBackup":
+        archive.unlink()
+    elif op == "recover":
+        if not archive.is_file():
+            raise ValueError("Backup not found")
+        policy = read("config", "show", n)
+        previous = "recovery-"+uuid.uuid4().hex[:12]
+        lxc("config","set",n,"boot.autostart","false")
+        lxc("move", n, previous)
+        try:
+            lxc("import",str(archive),n,timeout=1800)
+            managed(n)
+            keep_vm_policy(n, policy)
+        except Exception as exc:
+            try:
+                if any(x["name"] == n for x in read("list",n)):
+                    lxc("move",n,"failed-import-"+uuid.uuid4().hex[:12])
+                lxc("move",previous,n)
+                keep_vm_policy(n, policy)
+            except Exception:
+                raise RuntimeError("Restore failed, original retained as "+previous) from exc
+            raise
+        return {"retained":previous}
+    return "OK"
+
+
 def discover():
     global fingerprints
     index = {}
@@ -65,14 +339,14 @@ def discover():
     for remote in ("images", "ubuntu"):
         try:
             for image in read("image", "list", remote + ":"):
-                if image.get("type") != "container" or image["architecture"] != arch:
+                if image.get("type") not in ("container","virtual-machine") or image["architecture"] != arch:
                     continue
                 for a in image.get("aliases") or []:
                     name = a["name"]
                     if re.fullmatch(r"[a-zA-Z0-9._/-]+", name) and not re.search(
-                        r"desktop|cloud|arm64|amd64", name
+                        r"desktop|arm64|amd64" if image["type"]=="virtual-machine" else r"desktop|cloud|arm64|amd64", name
                     ):
-                        key = remote + ":" + name
+                        key = ("vm:" if image["type"]=="virtual-machine" else "") + remote + ":" + name
                         result.add(key)
                         fp = image.get("fingerprint", "")
                         if re.fullmatch("[a-f0-9]{64}", fp):
@@ -83,12 +357,12 @@ def discover():
     if failed:
         try:
             local = {i.get("fingerprint") for i in read("image", "list", "local:")
-                     if i.get("type") == "container" and i.get("architecture") == arch}
+                     if i.get("type") in ("container","virtual-machine") and i.get("architecture") == arch}
         except Exception as exc:
             print("Local image check failed", exc)
             local = set()
         for alias, fp in prior.items():
-            if (alias.partition(":")[0] in failed and isinstance(fp, str)
+            if (alias.removeprefix("vm:").partition(":")[0] in failed and isinstance(fp, str)
                     and re.fullmatch("[0-9a-f]{64}", fp) and fp in local):
                 result.add(alias)
                 index.setdefault(alias, fp)
@@ -108,13 +382,13 @@ def local_catalog():
     result = []
     for item in read("image", "list", "local:"):
         fp = item.get("fingerprint", "")
-        if item.get("type") != "container" or not re.fullmatch("[0-9a-f]{64}", fp):
+        if item.get("type") not in ("container","virtual-machine") or not re.fullmatch("[0-9a-f]{64}", fp):
             continue
         aliases = [a["name"] for a in item.get("aliases") or []]
         owned = len(aliases) == 1 and re.fullmatch("alpm-cache-[a-f0-9]{32}", aliases[0])
         used = fp in bases or bool(item.get("used_by"))
         result.append(dict(
-            fingerprint=fp,
+            fingerprint=fp, kind=item.get("type"),
             label=(item.get("properties") or {}).get("description") or ", ".join(aliases) or fp[:12],
             size=int(item.get("size") or 0),
             inUse=used,
@@ -134,7 +408,7 @@ def image_operation(d):
             raise ValueError("Missing image fingerprint. Refresh the catalog.")
         if any(i["fingerprint"] == fingerprint for i in local_catalog()):
             raise ValueError("Already cached")
-        remote = source.split(":")[0]
+        remote = source.removeprefix("vm:").split(":")[0]
         lxc("image", "copy", remote + ":" + fingerprint, "local:", "--alias",
             "alpm-cache-" + uuid.uuid4().hex, timeout=900)
     elif action == "remove":
@@ -182,11 +456,15 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=6,
+        protocol=7,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
     )
+    try:
+        host["vm"] = vm_capabilities()
+    except Exception as exc:
+        host["vm"] = {"error":str(exc)[:200]}
     items = []
     for x in read("list"):
         n = x["name"]
@@ -199,7 +477,8 @@ def sample():
         last, old = previous.get(n, (now, cpu))
         previous[n] = (now, cpu)
         cores = int(cfg.get("limits.cpu", 1))
-        nic = (s.get("network") or {}).get("eth0", {}).get("counters", {})
+        interfaces = s.get("network") or {}
+        nic = interfaces.get("eth0", next((v for k,v in interfaces.items() if k!="lo"), {})).get("counters", {})
         root = (s.get("disk") or {}).get("root", {})
         try:
             uptime = (
@@ -212,6 +491,9 @@ def sample():
         items.append(
             dict(
                 vmid=int(n[5:]),
+                kind="vm" if x.get("type")=="virtual-machine" else "container",
+                addresses=[a["address"] for v in (s.get("network") or {}).values()
+                           for a in v.get("addresses",[]) if a.get("scope")=="global"],
                 boot=cfg.get("boot.autostart", "restore"),
                 status=x["status"].lower(),
                 cpu=max(0, (cpu - old) / max(0.01, now - last) / cores),
@@ -229,7 +511,7 @@ def sample():
     return dict(items=items, host=host, images=sorted(images))
 
 
-def bridge_info(nic, addresses, owner=None):
+def bridge_info(nic, addresses, owner=None, routed=False):
     bridge = nic.get("network", "")
     if not re.fullmatch(r"[a-zA-Z0-9_.-]+", bridge):
         raise ValueError("eth0 needs an LXD managed bridge")
@@ -241,8 +523,8 @@ def bridge_info(nic, addresses, owner=None):
         raise ValueError("Enable DHCP on the managed LXD bridge")
     iface = ipaddress.IPv4Interface(cfg.get("ipv4.address", "none"))
     network = iface.network
-    if network.prefixlen > 30 or not any(network.subnet_of(ipaddress.IPv4Network(block))
-            for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+    if network.prefixlen > 30 or not (routed or any(network.subnet_of(ipaddress.IPv4Network(block))
+            for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
         raise ValueError("Use a private IPv4 subnet on the LXD bridge")
     if addresses:
         leases = json.loads(lxc("query", url + "/leases"))
@@ -269,8 +551,10 @@ def configure(n, d):
     for k in ["root", "eth0"]:
         if k not in devices:
             devices[k] = profile[k]
-    if d.get("ipv4"):
-        bridge_info(devices["eth0"], [d["ipv4"]], n)
+    if d.get("kind") == "vm":
+        vm_config(cfg, d)
+    if d.get("ipv4") and devices["eth0"].get("ipv4.address") != d["ipv4"]:
+        bridge_info(devices["eth0"], [d["ipv4"]], n, routed=d.get("kind")=="vm" and not d.get("poolIpId"))
         devices["eth0"]["ipv4.address"] = d["ipv4"]
     devices["root"]["size"] = str(int(d["disk"])) + "GiB"
     if d["rate"]:
@@ -295,7 +579,10 @@ def configure(n, d):
         c.pop("boot.autostart", None)
     else:
         c["boot.autostart"] = "false"
-    if d["swap"]:
+    if d.get("kind") == "vm":
+        c.pop("security.privileged",None)
+        c.pop("limits.memory.swap",None)
+    elif d["swap"]:
         if not Path("/sys/fs/cgroup/cgroup.controllers").exists():
             raise ValueError("Swap quota needs cgroup v2")
         c["raw.lxc"] = "lxc.cgroup2.memory.swap.max = " + str(int(d["swap"]) * 2**20)
@@ -431,26 +718,44 @@ def image_source(alias):
     fp = fingerprints.get(alias)
     if fp and any(item["fingerprint"] == fp for item in read("image", "list", "local:")):
         return "local:" + fp
-    return alias
+    return alias.removeprefix("vm:")
 
 
 def operation(op, d, progress=lambda stage: None):
+    if op == "vm-install":
+        return install_vm_support()
+    if op == "vm-check":
+        return test_vm() if d.get("boot") else vm_capabilities(True)
+    if op == "iso":
+        result = media_job(d)
+        if d["action"] in ("finish","remove"):
+            vm_capabilities(True)
+        return result
     if op == "bridge":
         nic = read("profile", "show", "default")["devices"]["eth0"]
         return bridge_info(nic, d["addresses"])
     n = instance(d["vmid"])
+    if op in ("media","backup","recover","inventory","dropBackup","dropSnapshot","migrate","retire"):
+        return lifecycle(n,op,d)
     if op != "create":
         managed(n)
     if op in ("create", "reinstall"):
-        if d["image"] not in images:
+        vm = d.get("kind") == "vm"
+        iso = vm and d.get("iso")
+        if vm and not vm_capabilities(True)["tested"]:
+            raise ValueError("KVM boot test required")
+        if iso and (op != "create" or iso not in media_files()):
+            raise ValueError("Select a local installation ISO")
+        if not iso and (d["image"] not in images or d["image"].startswith("vm:") != vm):
             raise ValueError("Image unavailable")
         progress("image")
-        source = image_source(d["image"])
+        source = "--empty" if iso else image_source(d["image"])
         snapshot = None
         running = False
         if op == "create":
             progress("init")
-            lxc("init", source, n, timeout=900)
+            opts = ["--vm", "-d","root,size="+str(int(d["disk"]))+"GiB"] if vm else []
+            lxc("init", source, n, *opts, timeout=900)
         else:
             running = read("list", n)[0]["status"] == "Running"
             snapshot = "before-reinstall-" + uuid.uuid4().hex
@@ -465,8 +770,11 @@ def operation(op, d, progress=lambda stage: None):
             configure(n, d)
             progress("start")
             lxc("start", n)
+            if iso:
+                return "OK"
             progress("credentials")
-            for i in range(15):
+            attempts = 60 if vm else 15
+            for i in range(attempts):
                 try:
                     lxc(
                         "exec",
@@ -481,17 +789,22 @@ def operation(op, d, progress=lambda stage: None):
                     credentials(n, d)
                     break
                 except RuntimeError:
-                    if i == 14:
+                    if i == attempts-1:
+                        if vm and not snapshot:
+                            # Do not destroy a booting guest when its agent is late.
+                            return {"loginPending":True,"neofetchPending":bool(d.get("neofetchHost"))}
                         raise
-                    time.sleep(1)
+                    time.sleep(2 if vm else 1)
             if d.get("ipv4"):
                 for _ in range(30):
                     state = json.loads(lxc("query", "/1.0/instances/" + n + "/state"))
-                    addresses = (state.get("network") or {}).get("eth0", {}).get("addresses", [])
+                    addresses = [a for v in (state.get("network") or {}).values() for a in v.get("addresses", [])]
                     if any(x["address"] == d["ipv4"] for x in addresses):
                         break
                     time.sleep(1)
                 else:
+                    if vm and not snapshot:
+                        return {"networkPending":True,"neofetchPending":bool(d.get("neofetchHost"))}
                     raise RuntimeError("The guest did not obtain its reserved IPv4 address via DHCP")
         except Exception as original:
             if not snapshot:
@@ -530,12 +843,18 @@ def operation(op, d, progress=lambda stage: None):
         else:
             if read("list", n)[0]["status"] != "Stopped":
                 raise ValueError("Stop the guest before restoring")
+            policy = read("config","show",n)
             recovery = "recovery-" + uuid.uuid4().hex
             lxc("snapshot", n, recovery, timeout=300)
             try:
                 lxc("restore", n, label, timeout=300)
+                keep_vm_policy(n, policy)
             except Exception as exc:
-                raise RuntimeError(f"Restore failed. Recovery snapshot {n}/{recovery} retained. {exc}") from exc
+                try:
+                    lxc("restore",n,recovery,timeout=300)
+                except Exception as rollback:
+                    raise RuntimeError(f"Inspect {n}/{recovery} before starting the VM. {rollback}") from exc
+                raise RuntimeError(f"Restore failed. Prior state restored from {n}/{recovery}. {exc}") from exc
             try:
                 lxc("delete", n + "/" + recovery, timeout=300)
             except Exception as exc:
@@ -570,6 +889,17 @@ def operation(op, d, progress=lambda stage: None):
             if existing is not None and existing.get("type") != "proxy":
                 raise ValueError("Conflicting device name")
             command = ["set", n, key] if existing is not None else ["add", n, key, "proxy"]
+            if d.get("vm"):
+                host = d["listen"]
+                if any(con.laddr and con.laddr.port == int(d["host"]) for con in
+                       psutil.net_connections(kind="tcp" if proto == "tcp" else "udp")):
+                    raise ValueError("Node port in use, choose a different port")
+                if host not in vm_capabilities(True)["ips"] or not d.get("ipv4"):
+                    raise ValueError("VM forwarding requires a host interface and reserved guest IPv4")
+                lxc(*args, *command, "nat=true",
+                    "listen="+proto+":"+host+":"+str(int(d["host"])),
+                    "connect="+proto+":"+str(ipaddress.IPv4Address(d["ipv4"]))+":"+str(int(d["guest"])))
+                return "OK"
             lxc(
                 *args, *command,
                 "listen=" + proto + ":" + addr + ":" + str(int(d["host"])),
@@ -671,8 +1001,106 @@ exec /bin/sh -i
     ]
 
 
+# LXD creates a private Unix socket. All SPICE channels for one browser
+# session must use the same console process. Never publish a TCP listener.
+viewers = {}
+channels = {}
+
+
+async def connect_graphics(ws, key, n, group):
+    identity = (n, group)
+    if identity not in viewers:
+        if len(viewers) >= 12 or sum(k[0] == n for k in viewers) >= 2:
+            raise ValueError("Too many displays")
+        proc = await asyncio.create_subprocess_exec(
+            "lxc", "console", n, "--type=vga", stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL)
+        try:
+            async def find_socket():
+                while line := await proc.stdout.readline():
+                    line = line.decode().strip()
+                    if line.startswith("spice+unix:///"):
+                        return line[len("spice+unix://"):]
+                raise RuntimeError("LXD did not return a SPICE socket")
+            path = await asyncio.wait_for(find_socket(), 8)
+            if not path.endswith(".spice") or not Path(path).is_socket():
+                raise ValueError("Invalid SPICE socket")
+            viewers[identity] = (proc, path, set())
+        except BaseException:
+            if proc.returncode is None:
+                proc.kill()
+            await proc.wait()
+            raise
+    proc, path, group_keys = viewers[identity]
+    if len(group_keys) >= 12:
+        raise ValueError("Too many display channels")
+    group_keys.add(key)
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(path), 5)
+        channels[key] = writer
+
+        async def pump():
+            try:
+                while data := await reader.read(65536):
+                    await ws.send(json.dumps(dict(term=key,output=base64.b64encode(data).decode())))
+            finally:
+                writer.close()
+                channels.pop(key, None)
+                await release_display(identity, key)
+                if not ws.closed:
+                    await ws.send(json.dumps(dict(term=key,end=True)))
+
+        asyncio.create_task(pump())
+    except BaseException:
+        await release_display(identity, key)
+        raise
+
+
+async def release_display(identity, key):
+    proc, _, keys = viewers[identity]
+    keys.discard(key)
+    if not keys:
+        viewers.pop(identity)
+        if proc.returncode is None:
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 3)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+
+
+def install_vm_support():
+    if platform.machine() != "x86_64" or not Path("/etc/debian_version").exists():
+        raise ValueError("Automatic setup requires Debian or Ubuntu on x86-64")
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        raise ValueError("The provider must expose /dev/kvm first")
+    if Path("/snap/bin/lxd").exists():
+        raise ValueError("Snap LXD bundles QEMU. Check lxc warning show and nested virtualization")
+    if any(x.get("status") != "Stopped" for x in read("list")):
+        raise ValueError("Stop all instances before installing packages and restarting LXD")
+    for cmd in (["apt-get","update"],
+                ["apt-get","install","-y","--no-remove","--no-install-recommends",
+                 "qemu-system-x86","qemu-utils","ovmf","swtpm","swtpm-tools"],
+                ["systemctl","restart","lxd.service"],["lxd","waitready"]):
+        result = subprocess.run(cmd, env={**os.environ,"DEBIAN_FRONTEND":"noninteractive"},
+                                capture_output=True,text=True,timeout=900)
+        if result.returncode:
+            raise RuntimeError(" ".join(cmd[:2])+" failed. "+result.stderr[-240:])
+    return vm_capabilities(True)
+
+
 async def terminal(ws, m):
     key = m["term"]
+    if key in channels:
+        writer = channels[key]
+        if m.get("end"):
+            writer.close()
+        else:
+            writer.write(base64.b64decode(m["input"]))
+            if writer.transport.get_write_buffer_size() > 2**20:
+                writer.close()
+        return
     if m.get("end"):
         return close_shell(key)
     if m.get("open"):
@@ -680,7 +1108,9 @@ async def terminal(ws, m):
         if m["vmid"]:
             n = instance(m["vmid"])
             await asyncio.to_thread(managed, n)
-            args = container_shell(n, m.get("owner"))
+            if m.get("graphics"):
+                return await connect_graphics(ws, key, n, m["graphics"])
+            args = ["lxc","console",n] if m.get("serial") else container_shell(n, m.get("owner"))
         pid, fd = pty.fork()
         if not pid:
             os.environ["TERM"] = "xterm-256color"
@@ -730,7 +1160,14 @@ async def refresh():
 
 async def report(ws):
     while True:
-        await ws.send(json.dumps(await asyncio.to_thread(sample)))
+        try:
+            snapshot = await asyncio.to_thread(sample)
+        except Exception as exc:
+            # The package setup can briefly interrupt LXD. Do not disconnect
+            # the agent or keep reporting the last good state as available.
+            print("LXD sampling failed:", str(exc)[:200])
+            snapshot = dict(host=dict(protocol=7,vm=dict(error="LXD is unavailable")),items=[],images=[])
+        await ws.send(json.dumps(snapshot))
         for path in Path(".").glob("result-*.json"):
             try:
                 await ws.send(path.read_text())
@@ -820,7 +1257,7 @@ async def main():
                 extra_headers={
                     "Authorization": "Bearer " + Path("secret").read_text().strip()
                 },
-                ping_interval=15,
+                max_size=4194304, ping_interval=15,
             ) as ws:
                 print("Agent connected")
                 tasks = [asyncio.create_task(f(ws)) for f in (report, receive)]
@@ -834,6 +1271,8 @@ async def main():
         except Exception as e:
             print("Reconnect:", str(e))
         finally:
+            for writer in list(channels.values()):
+                writer.close()
             for k in list(shells):
                 close_shell(k)
         await asyncio.sleep(5)
