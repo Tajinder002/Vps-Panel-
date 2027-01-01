@@ -283,7 +283,26 @@ const Normal = (() => {
  <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
  ${limits(spec)}${startup(spec.startup)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
  ${renew(false)}<label><input type="checkbox" id="templateOnly" style="width:auto"> Template only · ignore current capacity</label><p id="osAvailability" role="status"></p><div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save the image, resources and startup policy. Edit or deploy saved specs from Templates.</p></form></section>`;
-    bindDeployment($("#normalDeploy"), spec);
+    const form = $("#normalDeploy");
+    if (template) {
+      const nodeSelect = form.elements.nodeId;
+      nodeSelect.value = String(template.node_id);
+      nodeSelect.disabled = true;
+      nodeSelect.removeAttribute("name");
+      const ips = template.ips || [];
+      const free = ips.filter(ip => ip.status === "available");
+      form.querySelector(".form-grid").insertAdjacentHTML("beforeend", `
+        <input type="hidden" name="nodeId" value="${Number(template.node_id)}">
+        <input type="hidden" name="poolTemplateId" value="${Number(template.id)}">
+        <div class="field"><label>Private IPv4</label>
+          <select name="poolIpId">
+            ${opt("", ips.length ? (free.length ? "Automatic · " + free[0].ip_address : "Pool exhausted · add IPs first") : "Automatic DHCP")}
+            ${free.map(ip => opt(ip.id,ip.ip_address)).join("")}
+          </select>
+        </div>`);
+      if (ips.length && !free.length) form.dataset.exhausted = "1";
+    }
+    bindDeployment(form, spec);
   }
   function bindDeployment(f, spec, templateMode = false, templateId) {
     const image = f.elements.image;
@@ -293,9 +312,9 @@ const Normal = (() => {
     const templateOnly = f.querySelector("#templateOnly");
     if (templateOnly) templateOnly.onchange = () => schedule();
     let version = 0, timer, submitting = false, preferred = spec.image || "";
-    image.onchange = () => { preferred = image.value; };
+    image.onchange = () => { preferred = image.value; buttons(); };
     function buttons() {
-      if (create) create.disabled = (templateMode || templateOnly.checked) || submitting || !image.value || image.disabled;
+      if (create) create.disabled = !!f.dataset.exhausted || templateOnly.checked || submitting || !image.value || image.disabled;
       save.disabled = submitting || !image.value || image.disabled;
     }
     function schedule(delay = 0) {
@@ -310,7 +329,7 @@ const Normal = (() => {
       timer = setTimeout(async () => {
         if (!f.isConnected || submitting) return;
         const params = new URLSearchParams();
-        if ((templateMode || templateOnly.checked)) params.set("template","1");
+        if (templateMode || templateOnly.checked) params.set("template","1");
         for (const key of ["nodeId","cores","memory","disk"])
           params.set(key, f.elements[key].value);
         try {
@@ -374,7 +393,7 @@ const Normal = (() => {
       return;
     }
     const users = admin ? (await api("/admin/servers/normal")).users : [];
-    box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3><p>Start the VPS before changing its password.</p><form id="nPassword">${pwd()}${submit("Change password")}</form>
+    box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3>${d.ipv4 ? `<p>Private IPv4 <code>${esc(d.ipv4)}</code></p>` : ""}<p>Start the VPS before changing its password.</p><form id="nPassword">${pwd()}${submit("Change password")}</form>
  ${
    admin
      ? `<hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
@@ -421,6 +440,47 @@ const Normal = (() => {
           }),
       );
   }
+  async function poolModal(id) {
+    const url = "/admin/normal-pools/" + Number(id);
+    showModal(heading("Private IPv4 Pool") + '<p id="poolLoading">Checking LXD bridge…</p>');
+    const loading = $("#poolLoading");
+    let data;
+    try { data = await api(url); }
+    catch (err) { loading.textContent = err.message; return; }
+    if (!loading.isConnected) return;
+    const {bridge,ips,error} = data;
+    showModal(`${heading("Private IPv4 Pool")}
+      ${bridge ? `<p><b>${esc(bridge.name)}</b> · ${esc(bridge.subnet)} · Gateway ${esc(bridge.gateway)}</p>
+        <form id="addNormalIps"><div class="field"><label>Free private IPv4 addresses, one per line or comma-separated</label>
+          <textarea name="ips" required rows="4" style="width:100%"></textarea></div>
+          ${submit("Add to Pool")}</form>` : `<p role="alert">${esc(error)}</p>`}
+      <p class="muted small">Use addresses reserved for these containers on the bridge. An empty pool uses DHCP. Assigned addresses are released when the VPS is deleted.</p>
+      <div style="max-height:35vh;overflow:auto">${ips.map(ip => `
+        <div class="actions" style="justify-content:space-between;padding:8px 0">
+          <code>${esc(ip.ip_address)}</code>
+          ${ip.status === "used" ? `<span>Assigned · ${esc(ip.assigned_server_name)}</span>` :
+            `<button class="btn small ghost" data-remove-ip="${ip.id}">Remove</button>`}
+        </div>`).join("")}</div>`);
+    async function refreshPool() {
+      await renderPage();
+      await poolModal(id);
+    }
+    const form = $("#addNormalIps");
+    if (form) bind(form, async b => {
+      await post(url,b);
+      await refreshPool();
+    });
+    for (const button of document.querySelectorAll("#modalRoot [data-remove-ip]")) {
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await api(url + "/" + button.dataset.removeIp,{method:"DELETE"});
+          await refreshPool();
+        } catch (err) { button.disabled = false; toast(err.message,"error"); }
+      };
+    }
+  }
+
   async function templateModal(id) {
     const d = await api("/admin/servers/normal");
     const template = d.templates.find(t => t.id === Number(id));
@@ -436,5 +496,5 @@ const Normal = (() => {
       <button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
     bindDeployment($("#normalTemplate"), spec, true, template?.id);
   }
-  return { add, edit, details, deploy, shell, manage, templateModal };
+  return { add, edit, details, deploy, shell, manage, templateModal, poolModal };
 })();

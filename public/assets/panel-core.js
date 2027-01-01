@@ -1908,13 +1908,15 @@ async function handleRootClick(e) {
       if (action === "unsuspend-vps") return await unsuspendVps(id, act.dataset.name);
       if (action === "create-template") {
         showModal(`<div class="modal-head"><h3>Create Template</h3><button class="close" data-close>×</button></div>
-          <div class="actions"><button class="btn primary" data-action="new-lxd">Normal Node · LXD</button>
-          <button class="btn" data-action="new-pve">Proxmox · LXC / QEMU</button></div>`);
+          <div class="actions"><button type="button" class="btn primary" id="newLxdTemplate">Normal Node · LXD</button>
+          <button type="button" class="btn" id="newPveTemplate">Proxmox · LXC / QEMU</button></div>`);
+        // modalRoot is outside the page's delegated click handler.
+        $("#newLxdTemplate").onclick = () => Normal.templateModal().catch(e => toast(e.message, "error"));
+        $("#newPveTemplate").onclick = () => templateModal().catch(e => toast(e.message, "error"));
         return;
       }
       if (action === "edit-lxd") return await Normal.templateModal(id);
-      if (action === "new-lxd") return await Normal.templateModal();
-      if (action === "new-pve") return await templateModal();
+      if (action === "lxd-ips") return await Normal.poolModal(id);
       if (action === "edit-template") return await templateModal(id);
       if (action === "deploy-template") return await deployTemplateModal(id);
       if (action === "delete-template") return await deleteTemplate(id);
@@ -7132,11 +7134,10 @@ function renderTemplatesList(c, templates) {
                 </div>
               </div>
 
-              ${isLxd ? "" : `
               <div style="background:rgba(255,255,255,0.025);border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 14px;margin-bottom:16px">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px">
                   <div style="font-weight:700;font-size:12px;display:flex;align-items:center;gap:6px;color:var(--text)">
-                    <span style="color:var(--text)">${ico("network", "sm")}</span> Dedicated IP Pool
+                    <span style="color:var(--text)">${ico("network", "sm")}</span> ${isLxd ? "Private IPv4 Pool" : "Dedicated IP Pool"}
                   </div>
                   <div style="display:flex;gap:6px">
                     <span class="ip-badge-avail">${ico("check", "sm")} ${t.available_ips} Available</span>
@@ -7153,20 +7154,20 @@ function renderTemplatesList(c, templates) {
                   <span class="muted">Next auto-allocation:</span>
                   ${t.next_ip ? `
                     <span style="color:var(--text);font-weight:600;display:inline-flex;align-items:center;gap:4px">
-                      <code style="color:var(--text);background:var(--panel2);padding:2px 7px;border-radius:4px;border:1px solid var(--line-strong)">${esc(t.next_ip)}/${t.cidr || '24'}</code>
+                      <code style="color:var(--text);background:var(--panel2);padding:2px 7px;border-radius:4px;border:1px solid var(--line-strong)">${esc(t.next_ip)}${isLxd ? "" : "/" + esc(t.cidr || '24')}</code>
                     </span>
                   ` : `
                     <span style="color:#ef4444;font-weight:600;display:inline-flex;align-items:center;gap:4px">
-                      Pool Depleted
+                      ${isLxd && !t.total_ips ? "Automatic DHCP" : "Pool Depleted"}
                     </span>
                   `}
                 </div>
               </div>
 
-              `}
               <!-- Action Buttons -->
               <div style="display:flex;gap:8px;align-items:center;margin-top:auto;flex-wrap:wrap">
                 ${isLxd ? `<a class="btn primary small" href="/admin/create-vps?normal=${Number(t.node_id)||0}&template=${Number(t.id)}">${ico("zap", "sm")} Deploy VPS</a>
+                <button class="btn small" data-action="lxd-ips" data-id="${t.id}">Manage IPs</button>
                 <button class="btn small" data-action="edit-lxd" data-id="${t.id}">Edit Specs</button>` : `
                 <button class="btn primary small" style="flex:1" data-action="deploy-template" data-id="${t.id}" ${t.available_ips === 0 ? 'title="Add IPs to pool first"' : ''}>
                   ${ico("zap", "sm")} Deploy VPS
@@ -7220,7 +7221,7 @@ function renderTemplatesList(c, templates) {
         <div class="small muted" style="margin-top:4px">Full KVM virtualization</div>
       </div>
       <div class="stat">
-        <div class="stat-top">Dedicated IP Pools <span class="stat-icon" style="color:var(--green)">${ico("network")}</span></div>
+        <div class="stat-top">IP Pools <span class="stat-icon" style="color:var(--green)">${ico("network")}</span></div>
         <div class="stat-value" style="font-size:22px;display:flex;gap:10px;align-items:baseline">
           <span style="color:var(--green)">${availIps} <span class="small" style="font-size:12px;color:var(--muted)">Avail</span></span>
           <span style="color:var(--amber)">${usedIps} <span class="small" style="font-size:12px;color:var(--muted)">Used</span></span>

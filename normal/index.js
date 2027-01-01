@@ -88,15 +88,23 @@ module.exports = function ({
   const stages = new Map();
   const progress = new (require("node:events").EventEmitter)();
   const labels = {image:"Checking image",init:"Creating container",configure:"Applying limits and network",start:"Starting container",credentials:"Configuring login"};
+  const pools = require("./ip-pool")({app,admin,db,active,call,wrap,check,audit});
   const pending = id => get("SELECT key,operation,vmid,started FROM normal_operations WHERE node=? AND result IS NULL", id);
   function dispatch(r,s,n,operation,data,payload) {
     const w = peers.get(n.id);
     check(w?.readyState === 1 && w.snapshot?.host.protocol >= 2,
       "Update the Normal Node agent before creating or reinstalling a VPS",409);
     const key = token();
-    // Only non-secret deployment metadata is persisted.
-    run("INSERT INTO normal_operations VALUES(?,?,?,?,?,?,?,NULL)",
-      key,n.id,r.user.id,operation,data.vmid,JSON.stringify(payload),Date.now());
+    db.transaction(() => {
+      if (operation === "create" && r.body.poolTemplateId) {
+        pools.reserve(r.body.poolTemplateId,r.body.poolIpId,n.id,data.vmid,payload.spec);
+        if (payload.spec.ipv4) data.ipv4 = payload.spec.ipv4;
+      }
+      if (payload.spec?.ipv4) pools.requireAgent(n.id);
+      // Only non-secret deployment metadata is persisted.
+      run("INSERT INTO normal_operations VALUES(?,?,?,?,?,?,?,NULL)",
+        key,n.id,r.user.id,operation,data.vmid,JSON.stringify(payload),Date.now());
+    })();
     send(w,{key,op:operation,data,tracked:true});
     if(operation==="create" && typeof r.body.discordReview==="string")
       progress.emit("begin",r.body.discordReview,r.user.id,key);
@@ -127,6 +135,7 @@ module.exports = function ({
           JSON.stringify(spec),image,image.split(":")[1].split("/")[0],id,nodeId,job.vmid).changes);
       }
     }
+    if (job.operation === "create") pools.finish(spec,job.vmid,id);
     const result = m.error ? {error:String(m.error).slice(0,400)} : {ok:true,id,nodeId,vmid:job.vmid};
     run("UPDATE normal_operations SET result=?,payload=NULL WHERE key=?",JSON.stringify(result),m.key);
     audit(get("SELECT id FROM users WHERE id=?",job.actor)?.id,
@@ -365,7 +374,9 @@ module.exports = function ({
           terms.set(term, t);
           t.agent = w;
           audit(uid, "normal_terminal", id + ":" + vmid, r);
-          send(w, { term, vmid, open: true });
+          const owner = vmid ? get(`SELECT u.username FROM servers s JOIN users u ON u.id=s.user_id
+            WHERE s.node_id=? AND s.vmid=? AND s.lxd IS NOT NULL`,id,vmid)?.username : undefined;
+          send(w, { term, vmid, open: true, owner });
           const timer = setInterval(
             () =>
               r.sessionStore.get(sid, (err, v) => {
@@ -591,7 +602,7 @@ module.exports = function ({
       users: all("SELECT id,username FROM users WHERE active=1"),
       templates: all(
         "SELECT id,name,node_id,lxd FROM vm_templates WHERE lxd IS NOT NULL",
-      ),
+      ).map(t => ({...t, ips:pools.list(t.id)})),
     }),
   );
   app.post(
@@ -624,6 +635,8 @@ module.exports = function ({
       if (b.saveTemplate === true) {
         if (b.updateTemplateId != null) {
           const id = num(b.updateTemplateId, 1);
+          check(!pools.list(id).length || get("SELECT node_id FROM vm_templates WHERE id=?",id)?.node_id === n.id,
+            "Remove the IP pool before changing nodes",409);
           const result = run(
             "UPDATE vm_templates SET name=?,node_id=?,template_source=?,cores=?,memory=?,swap=?,disk_size=?,lxd=? WHERE id=? AND lxd IS NOT NULL",
             name, n.id, image, d.cores, d.memory, d.swap, d.disk, JSON.stringify({ ...d, image }), id,

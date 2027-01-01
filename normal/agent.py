@@ -1,6 +1,7 @@
 """ALPM outbound Linux agent. Only instances marked with user.alpm are managed."""
 
 import uuid
+import ipaddress
 import fcntl, struct, termios
 import asyncio, base64, json, os, platform, pty, re, signal, subprocess, time
 from pathlib import Path
@@ -179,7 +180,7 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=3,
+        protocol=4,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -226,6 +227,39 @@ def sample():
     return dict(items=items, host=host, images=sorted(images))
 
 
+def bridge_info(nic, addresses, owner=None):
+    bridge = nic.get("network", "")
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", bridge):
+        raise ValueError("eth0 needs an LXD managed bridge")
+    url = "/1.0/networks/" + bridge
+    info = json.loads(lxc("query", url))
+    cfg = info["config"]
+    if (not info.get("managed") or info["type"] != "bridge"
+            or cfg.get("ipv4.dhcp", "true").lower() not in ("true", "yes", "1", "on")):
+        raise ValueError("Enable DHCP on the managed LXD bridge")
+    iface = ipaddress.IPv4Interface(cfg.get("ipv4.address", "none"))
+    network = iface.network
+    if network.prefixlen > 30 or not any(network.subnet_of(ipaddress.IPv4Network(block))
+            for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("Use a private IPv4 subnet on the LXD bridge")
+    if addresses:
+        leases = json.loads(lxc("query", url + "/leases"))
+        occupied = {x["address"] for x in leases if not owner or x.get("hostname") != owner}
+        for instance_info in read("list"):
+            if instance_info["name"] == owner:
+                continue
+            for dev in instance_info.get("expanded_devices", {}).values():
+                if dev.get("network") == bridge or dev.get("parent") == bridge:
+                    occupied.add(dev.get("ipv4.address"))
+        for address in addresses:
+            ip = ipaddress.IPv4Address(address)
+            if ip not in network or ip in (iface.ip, network.network_address, network.broadcast_address):
+                raise ValueError(f"{ip} is not a usable host on {network}")
+            if address in occupied:
+                raise ValueError(f"{ip} is already in use on {bridge}")
+    return dict(name=bridge, gateway=str(iface.ip), prefix=network.prefixlen, subnet=str(network))
+
+
 def configure(n, d):
     cfg = read("config", "show", n)
     devices = cfg["devices"]
@@ -233,6 +267,9 @@ def configure(n, d):
     for k in ["root", "eth0"]:
         if k not in devices:
             devices[k] = profile[k]
+    if d.get("ipv4"):
+        bridge_info(devices["eth0"], [d["ipv4"]], n)
+        devices["eth0"]["ipv4.address"] = d["ipv4"]
     devices["root"]["size"] = str(int(d["disk"])) + "GiB"
     if d["rate"]:
         devices["eth0"]["limits.max"] = str(int(d["rate"])) + "Mbit"
@@ -291,6 +328,9 @@ def image_source(alias):
 
 
 def operation(op, d, progress=lambda stage: None):
+    if op == "bridge":
+        nic = read("profile", "show", "default")["devices"]["eth0"]
+        return bridge_info(nic, d["addresses"])
     n = instance(d["vmid"])
     if op != "create":
         managed(n)
@@ -337,6 +377,15 @@ def operation(op, d, progress=lambda stage: None):
                     if i == 14:
                         raise
                     time.sleep(1)
+            if d.get("ipv4"):
+                for _ in range(30):
+                    state = json.loads(lxc("query", "/1.0/instances/" + n + "/state"))
+                    addresses = (state.get("network") or {}).get("eth0", {}).get("addresses", [])
+                    if any(x["address"] == d["ipv4"] for x in addresses):
+                        break
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("The guest did not obtain its reserved IPv4 address via DHCP")
         except Exception as original:
             if not snapshot:
                 lxc("delete", n, "--force")
@@ -474,6 +523,20 @@ def close_shell(key):
     asyncio.create_task(asyncio.to_thread(os.waitpid, pid, 0))
 
 
+def container_shell(n, owner):
+    # Treat owner names strictly as labels, never as shell syntax.
+    label = re.sub(r"[^a-zA-Z0-9_.-]", "-", str(owner or ""))[:64] or "vps"
+    return [
+        "lxc", "exec", n, "--mode=interactive", "--env", "TERM=xterm-256color",
+        "--env", "HOME=/root", "--env", "PS1=root@" + label + ":# ",
+        "--env", r"PROMPT_COMMAND=PS1='\u@" + label + r":\w\$ '; unset PROMPT_COMMAND",
+        "--", "/bin/sh", "-c",
+        'cd /root || cd /; '
+        'if [ -x /bin/bash ]; then exec /bin/bash -il; fi; '
+        'unset PROMPT_COMMAND; exec /bin/sh -il',
+    ]
+
+
 async def terminal(ws, m):
     key = m["term"]
     if m.get("end"):
@@ -483,12 +546,7 @@ async def terminal(ws, m):
         if m["vmid"]:
             n = instance(m["vmid"])
             await asyncio.to_thread(managed, n)
-            args = [
-                "lxc", "exec", n, "--mode=interactive", "--env", "TERM=xterm-256color",
-                "--env", "HOME=/root", "--", "/bin/sh", "-c",
-                'cd /root || cd /; '
-                'if [ -x /bin/bash ]; then exec /bin/bash -il; fi; exec /bin/sh -il',
-            ]
+            args = container_shell(n, m.get("owner"))
         pid, fd = pty.fork()
         if not pid:
             os.environ["TERM"] = "xterm-256color"
