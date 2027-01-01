@@ -48,7 +48,7 @@ const Kvm = (() => {
       el.drivers.innerHTML=option("","No second CD")+(selected?.vm?.isos||[]).map(x=>option(x,x,x===driver)).join("");
       const net=el.network.options.length?el.network.value:d.network;
       el.network.innerHTML=option("","Default profile · DHCP")+(selected?.vm?.bridges||[]).map(x=>option(x.name,x.name+" · "+x.ipv4+(x.nat?" · NAT":""),x.name===net)).join("");
-      const tip=selected?.reason || (selected?"":"Select a node for custom networks or a driver ISO.");
+      const tip=selected?"":"Select a node for custom networks or a driver ISO.";
       box.querySelector(".vm-note")?.remove();
       const note=document.createElement("p");note.className="vm-note";note.textContent=tip;box.append(note);
     };
@@ -82,7 +82,7 @@ const Kvm = (() => {
   }
   function node(container,n,a) {
     const info=a.host?.vm;
-    const stamp=JSON.stringify([info,a.policy,a.host?.protocol,a.maintenance,a.viewerReady]);
+    const stamp=JSON.stringify([info,a.policy,a.host?.protocol,a.maintenance,a.viewerReady,a.vmImages?.length,a.imageStatus]);
     if(container._busy || container._stamp===stamp)return;
     container._stamp=stamp;
     const ready=info?.kvm&&info.qemu&&info.tested;
@@ -91,10 +91,15 @@ const Kvm = (() => {
       container.innerHTML="<h3>KVM virtual machines</h3><p>Connect the v7 agent to check virtualization and manage installation media.</p>";return;
     }
     const expanded=container.querySelector("details")?.open;
+    const catalog=a.vmImages.length ? a.vmImages.length+" VM image"+(a.vmImages.length===1?"":"s")+" available on "+info.arch+"." :
+      a.host.protocol<8 ? "Update the agent to v8 to discover local VM images." :
+      a.imageStatus?.scanning ? "Scanning local and remote VM images…" :
+      a.imageStatus?.failed?.length ? "Image lookup failed for "+a.imageStatus.failed.join(", ")+". Check DNS and HTTPS on this node." :
+      "No matching VM images. Refresh the catalog under OS images or upload an ISO.";
     container.innerHTML=`<div class="vm-head"><h3>KVM virtual machines</h3>
       ${ready && a.policy.vm && !a.maintenance?`<a href="/admin/create-vps?normal=${n.id}&kind=vm" class="btn vm-primary">Create KVM VPS</a>`:badge("Deployment paused",false)}</div>
       <div class="vm-group">${badge("/dev/kvm",info.kvm)}${badge("QEMU",info.qemu)}${badge("UEFI",info.firmware||info.tested)}${badge("TPM",info.tpm)}${badge("Boot test",info.tested)}${badge("Web display",a.viewerReady)}</div>
-      <p>${esc(info.error || (!info.kvm?"The host must expose /dev/kvm. Ask your provider about nested virtualization.":!info.qemu?"LXD has no active QEMU driver. Check the LXD warnings or install the Debian packages below.":!info.tested?"Test a temporary empty VM before deploying. It uses 512 MiB RAM and a 2 GiB disk and is removed afterward.":"Firmware test passed. "+a.vmImages.length+" VM images available on "+info.arch+"."))}</p>
+      <p>${esc(info.error || (!info.kvm?"The host must expose /dev/kvm. Ask your provider about nested virtualization.":!info.qemu?"LXD has no active QEMU driver. Check the LXD warnings or install the Debian packages below.":!info.tested?"Test a temporary empty VM before deploying. It uses 512 MiB RAM and a 2 GiB disk and is removed afterward.":"Firmware test passed. "+catalog))}</p>
       ${a.viewerReady?"":'<p class="vm-warn">Install spice-html5 on the panel host for graphical access. Serial access is separate.</p>'}
       <div class="actions"><button class="btn ghost" data-k="check">Refresh checks</button>
         ${info.kvm && (!info.qemu||!info.tpm)?'<button class="btn ghost" data-k="install">Install KVM packages</button>':""}

@@ -1,6 +1,8 @@
 """ALPM outbound Linux agent. Only instances marked with user.alpm are managed."""
 
 import uuid
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import ipaddress
 import hashlib
 import functools
@@ -11,6 +13,7 @@ import psutil
 from websockets.legacy.client import connect
 
 images = set()
+image_status = {"scanning":True, "failed":[]}
 fingerprints = {}
 refresh_lock = asyncio.Lock()
 current_items = []
@@ -20,9 +23,23 @@ locks = {}
 
 
 def lxc(*args, stdin="", timeout=60):
-    p = subprocess.run(
-        ["lxc", *args], input=stdin, text=True, capture_output=True, timeout=timeout
-    )
+    def execute(env=None):
+        return subprocess.run(["lxc", *args], input=stdin, text=True,
+                              capture_output=True, timeout=timeout, env=env)
+    if (args[:2] in (("image","list"), ("image","copy"))
+            and len(args)>2 and args[2].startswith("canonical:")):
+        # Older LXD versions can point images: at a retired server. Restrict
+        # this additional registry to the two image operations above.
+        root = Path("/var/snap/lxd/common")
+        with tempfile.TemporaryDirectory(dir=root if root.is_dir() else None) as folder:
+            config = {"default-remote":"local", "remotes":{
+                "local":{"addr":"unix://","public":False},
+                "canonical":{"addr":"https://images.lxd.canonical.com",
+                             "protocol":"simplestreams","public":True}}}
+            Path(folder,"config.yml").write_text(json.dumps(config))
+            p = execute({**os.environ, "LXD_CONF":folder})
+    else:
+        p = execute()
     if p.returncode:
         raise RuntimeError(p.stderr.strip()[:300] or "LXD command failed")
     return p.stdout
@@ -319,12 +336,89 @@ def lifecycle(n, op, d):
     return "OK"
 
 
+def image_arch(value):
+    value = str(value).lower()
+    return {"amd64": "x86_64", "arm64": "aarch64", "i386": "i686"}.get(value, value)
+
+
+def compatible_image(row, arch):
+    if not isinstance(row, dict):
+        return False
+    properties = row.get("properties") or {}
+    return (row.get("type") in ("container", "virtual-machine")
+            and image_arch(row.get("architecture") or properties.get("architecture")) == arch
+            and isinstance(row.get("fingerprint"), str)
+            and bool(re.fullmatch("[a-f0-9]{64}", row["fingerprint"])))
+
+
+def vm_label(row):
+    props = row.get("properties") or {}
+    fields = [props.get("os"), props.get("version") or props.get("release"), props.get("variant")]
+    label = "-".join(str(x) for x in fields if x and x != "default")
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip(".-")[:46] or "VM"
+
+
+def image_entries(remote, rows, arch):
+    entries = {}
+    unnamed = {}
+    named = set()
+    for row in rows:
+        if not compatible_image(row, arch):
+            continue
+        vm = row["type"] == "virtual-machine"
+        fp = row["fingerprint"]
+        if remote == "local":
+            if vm:
+                # Keep local images deployable even if they have no aliases.
+                entries["vm:local:" + vm_label(row) + "-" + fp[:12]] = fp
+            continue
+        if remote == "canonical" and not vm:
+            continue
+        aliases = []
+        for item in row.get("aliases") or []:
+            name = item.get("name") if isinstance(item, dict) else item
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9._/-]+", name):
+                continue
+            if not vm and re.search("desktop|cloud|arm64|amd64", name):
+                continue
+            aliases.append(name)
+        if vm:
+            # Some LXD releases only expose arch-qualified aliases. Use the
+            # exact VM fingerprint for retrieval even when a container shares the name.
+            short = [x for x in aliases if not x.endswith(("/amd64","/arm64","/x86_64","/aarch64"))]
+            aliases = short or aliases
+            label = vm_label(row)
+            if aliases:
+                named.add(label)
+            elif label != "VM":
+                rank = str(row.get("created_at") or (row.get("properties") or {}).get("serial") or "")
+                if label not in unnamed or rank > unnamed[label][0]:
+                    unnamed[label] = (rank, fp)
+        for name in aliases:
+            key = ("vm:" if vm else "") + remote + ":" + name
+            entries.setdefault(key, fp)
+    # SimpleStreams can include many old revisions with aliases only on the
+    # current build. Expose one verified build per otherwise unnamed release.
+    for label, (_, fp) in unnamed.items():
+        if label not in named:
+            entries.setdefault("vm:" + remote + ":" + label, fp)
+    return entries
+
+
+def scan_images(remote, arch):
+    try:
+        rows = read("image", "list", remote + ":") or []
+        local = ({row["fingerprint"]:row["type"] for row in rows if compatible_image(row, arch)}
+                 if remote == "local" else {})
+        return image_entries(remote, rows, arch), local, None
+    except Exception as exc:
+        print("Image scan failed", remote, str(exc)[:250])
+        # Never put CLI stderr, remote URLs or credentials into panel responses.
+        return {}, {}, remote
+
+
 def discover():
-    global fingerprints
-    index = {}
-    result = set()
-    # Keep the alias map across agent restarts, but offer fallback images
-    # only after verifying the fingerprint is still stored on this host.
+    global fingerprints, images, image_status
     cache = Path("image-aliases.json")
     prior = dict(fingerprints)
     if not prior:
@@ -334,53 +428,59 @@ def discover():
                 prior = saved
         except (OSError, ValueError):
             pass
-    failed = set()
-    arch = platform.machine()
-    for remote in ("images", "ubuntu"):
-        try:
-            for image in read("image", "list", remote + ":"):
-                if image.get("type") not in ("container","virtual-machine") or image["architecture"] != arch:
-                    continue
-                for a in image.get("aliases") or []:
-                    name = a["name"]
-                    if re.fullmatch(r"[a-zA-Z0-9._/-]+", name) and not re.search(
-                        r"desktop|arm64|amd64" if image["type"]=="virtual-machine" else r"desktop|cloud|arm64|amd64", name
-                    ):
-                        key = ("vm:" if image["type"]=="virtual-machine" else "") + remote + ":" + name
-                        result.add(key)
-                        fp = image.get("fingerprint", "")
-                        if re.fullmatch("[a-f0-9]{64}", fp):
-                            index[key] = fp
-        except Exception as e:
-            failed.add(remote)
-            print(remote, str(e))
-    if failed:
-        try:
-            local = {i.get("fingerprint") for i in read("image", "list", "local:")
-                     if i.get("type") in ("container","virtual-machine") and i.get("architecture") == arch}
-        except Exception as exc:
-            print("Local image check failed", exc)
-            local = set()
-        for alias, fp in prior.items():
-            if (alias.removeprefix("vm:").partition(":")[0] in failed and isinstance(fp, str)
-                    and re.fullmatch("[0-9a-f]{64}", fp) and fp in local):
-                result.add(alias)
-                index.setdefault(alias, fp)
-    if not failed and index:
-        try:
-            tmp = cache.with_suffix(".tmp")
-            tmp.write_text(json.dumps(index))
-            tmp.replace(cache)
-        except OSError as exc:
-            print("Image alias cache unavailable", exc)
+    arch = image_arch(platform.machine())
+    failed = []
+    index = {}
+    local = {}
+    # An unreachable legacy images: endpoint must not prevent ubuntu: or
+    # local: from being checked. Use a private, temporary client configuration
+    # for the Canonical fallback, leaving the admin's remote list untouched.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        tasks = [pool.submit(scan_images, key, arch) for key in ("local","ubuntu","images")]
+        for task in as_completed(tasks):
+            entries, local_types, error = task.result()
+            if error:
+                failed.append(error)
+            local.update(local_types)
+            index.update(entries)
+            # Publish verified additions while slower registries are still
+            # loading. Drop stale aliases when the complete scan finishes.
+            if entries:
+                fingerprints = {**fingerprints, **entries}
+                images = images.union(entries)
+        if not any(k.startswith("vm:images:") for k in index):
+            entries, _, error = scan_images("canonical", arch)
+            if error:
+                failed.append(error)
+            index.update(entries)
+
+    # Reuse a previously cached alias only when the fingerprint, guest type
+    # and architecture match a local image.
+    if prior:
+        for key, fp in prior.items():
+            if (isinstance(fp, str) and re.fullmatch(r"(?:vm:)?(?:ubuntu|images|canonical):[a-zA-Z0-9._/-]+",key)
+                    and local.get(fp) == ("virtual-machine" if key.startswith("vm:") else "container")):
+                index.setdefault(key,fp)
+    # Retain alias history for an unavailable registry, but do not advertise
+    # those entries until the fingerprint has been verified above.
+    saved = {k:v for k,v in prior.items() if k.removeprefix("vm:").partition(":")[0] in failed}
+    saved.update(index)
+    try:
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved))
+        tmp.replace(cache)
+    except OSError as exc:
+        print("Image alias cache unavailable", exc)
     fingerprints = index
-    return result
+    images = set(index)
+    image_status = {"scanning":False, "failed":sorted(failed)}
+    return images
 
 
 def local_catalog():
     bases = {(x.get("config") or {}).get("volatile.base_image") for x in read("list")}
     result = []
-    for item in read("image", "list", "local:"):
+    for item in read("image", "list", "local:") or []:
         fp = item.get("fingerprint", "")
         if item.get("type") not in ("container","virtual-machine") or not re.fullmatch("[0-9a-f]{64}", fp):
             continue
@@ -397,6 +497,15 @@ def local_catalog():
     return result
 
 
+def copy_image(source, fingerprint):
+    remote = source.removeprefix("vm:").split(":")[0]
+    if remote not in ("images","ubuntu","canonical") or not re.fullmatch("[0-9a-f]{64}",fingerprint):
+        raise ValueError("Refresh the catalog and choose an available image")
+    flags = ["--vm"] if source.startswith("vm:") else []
+    lxc("image","copy",remote+":"+fingerprint,"local:",*flags,
+        "--alias","alpm-cache-"+uuid.uuid4().hex,timeout=900)
+
+
 def image_operation(d):
     action = d["action"]
     if action == "download":
@@ -408,9 +517,7 @@ def image_operation(d):
             raise ValueError("Missing image fingerprint. Refresh the catalog.")
         if any(i["fingerprint"] == fingerprint for i in local_catalog()):
             raise ValueError("Already cached")
-        remote = source.removeprefix("vm:").split(":")[0]
-        lxc("image", "copy", remote + ":" + fingerprint, "local:", "--alias",
-            "alpm-cache-" + uuid.uuid4().hex, timeout=900)
+        copy_image(source, fingerprint)
     elif action == "remove":
         fp = d["fingerprint"]
         if not any(i["fingerprint"] == fp and i["removable"] for i in local_catalog()):
@@ -456,7 +563,7 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=7,
+        protocol=8,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -508,7 +615,7 @@ def sample():
             )
         )
     current_items[:] = items
-    return dict(items=items, host=host, images=sorted(images))
+    return dict(items=items, host=host, images=sorted(images), imageStatus=image_status)
 
 
 def bridge_info(nic, addresses, owner=None, routed=False):
@@ -716,9 +823,16 @@ def credentials(n, d):
 
 def image_source(alias):
     fp = fingerprints.get(alias)
-    if fp and any(item["fingerprint"] == fp for item in read("image", "list", "local:")):
+    if fp and any(item["fingerprint"] == fp for item in (read("image", "list", "local:") or [])):
         return "local:" + fp
-    return alias.removeprefix("vm:")
+    if alias.startswith("vm:"):
+        if not fp or alias.startswith("vm:local:"):
+            raise ValueError("VM image is no longer available. Refresh the catalog")
+        if alias.startswith("vm:canonical:"):
+            copy_image(alias, fp)
+            return "local:" + fp
+        return alias.split(":")[1] + ":" + fp
+    return alias
 
 
 def operation(op, d, progress=lambda stage: None):
@@ -933,6 +1047,9 @@ async def job(ws, m):
             if m["op"] == "images":
                 if d["action"] == "refresh":
                     await refresh_images()
+                    # Publish before acknowledging the refresh, so the browser's
+                    # next query does not see the previous five-second snapshot.
+                    await ws.send(json.dumps(await asyncio.to_thread(sample)))
                     reply["result"] = "OK"
                 else:
                     reply["result"] = await asyncio.to_thread(image_operation, d)
@@ -1147,15 +1264,23 @@ async def terminal(ws, m):
 
 
 async def refresh_images():
-    global images
+    global image_status
     async with refresh_lock:
-        images = await asyncio.to_thread(discover)
+        image_status = {**image_status, "scanning":True}
+        try:
+            await asyncio.to_thread(discover)
+        finally:
+            image_status = {**image_status, "scanning":False}
 
 
 async def refresh():
     while True:
-        await refresh_images()
-        await asyncio.sleep(300 if images else 60)
+        try:
+            await refresh_images()
+        except Exception as exc:
+            print("Image refresh failed:", str(exc)[:200])
+        ready = images and (not image_status["failed"] or any(x.startswith("vm:") for x in images))
+        await asyncio.sleep(300 if ready else 60)
 
 
 async def report(ws):
@@ -1166,7 +1291,7 @@ async def report(ws):
             # The package setup can briefly interrupt LXD. Do not disconnect
             # the agent or keep reporting the last good state as available.
             print("LXD sampling failed:", str(exc)[:200])
-            snapshot = dict(host=dict(protocol=7,vm=dict(error="LXD is unavailable")),items=[],images=[])
+            snapshot = dict(host=dict(protocol=8,vm=dict(error="LXD is unavailable")),items=[],images=[])
         await ws.send(json.dumps(snapshot))
         for path in Path(".").glob("result-*.json"):
             try:

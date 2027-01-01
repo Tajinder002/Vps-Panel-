@@ -18,7 +18,8 @@ class VirtualMachines(unittest.TestCase):
                          swap=0, username="root", password="test-password")
         for key, value in (("MEDIA", self.root / "media"), ("BACKUPS", self.root / "backups"),
                            ("VM_TEST", self.root / "test"), ("images", {self.spec["image"]}),
-                           ("fingerprints", {}), ("vm_cache", (0, {}))):
+                           ("fingerprints", {self.spec["image"]: "a"*64}), ("vm_cache", (0, {})),
+                           ("read", Mock(return_value=[]))):
             self.stub(key, value)
 
     def stub(self, name, value):

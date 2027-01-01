@@ -127,7 +127,7 @@ const Normal = (() => {
   function imageManager(box, nodeId) {
     box.innerHTML = `<div class="page-head"><h3>OS image manager</h3>
       ${btn("Refresh catalog","refreshImages")}</div>
-      <p class="muted">Images prefixed with vm: are for KVM. Download an image to this host before deployment. Only unused private copies downloaded here can be removed.</p>
+      <p class="muted">VM images start with vm:. Downloads are optional. You can also deploy local VM images directly.</p>
       <div class="form-grid"><div class="field"><label>Search images</label><input id="filterImages" placeholder="Debian, Ubuntu…"></div>
       ${choice("remoteOS","Available on this node","")}</div>
       ${btn("Download","downloadImage")} <span role="status" id="cacheStatus"></span>
@@ -161,15 +161,15 @@ const Normal = (() => {
         if (!box.isConnected) return;
         display();
         list.innerHTML = catalog.local.map((x,i)=>`<div class="actions">
-          <b>${esc(x.label)}</b> <code>${esc(x.fingerprint.slice(0,12))}</code>
-          ${formatBytes(x.size)} ${x.inUse?"In use":x.removable?btn("Remove","removeImage"+i):"Protected"}</div>`).join("") || "<p>No local container images.</p>";
+          <b>${x.kind==="virtual-machine"?"KVM":"LXC"} · ${esc(x.label)}</b> <code>${esc(x.fingerprint.slice(0,12))}</code>
+          ${formatBytes(x.size)} ${x.inUse?"In use":x.removable?btn("Remove","removeImage"+i):"Protected"}</div>`).join("") || "<p>No local images.</p>";
         catalog.local.forEach((x,i)=>{
           if (x.removable) box.querySelector("#removeImage"+i).onclick=()=>{
             if (confirm("Remove this local image copy? "+x.label))
               run("remove",{fingerprint:x.fingerprint});
           };
         });
-        status.textContent = catalog.local.length+" local · "+catalog.remote.length+" remote aliases";
+        status.textContent = catalog.local.length+" local · "+catalog.remote.filter(x=>x.startsWith("vm:")).length+" KVM choices";
       } catch (err) {
         status.textContent = err.message;
       } finally {
@@ -233,7 +233,7 @@ const Normal = (() => {
           ? `<h3>Online · ${a.items.filter(x=>x.type==="lxc").length} LXC · ${a.items.filter(x=>x.type==="qemu").length} KVM · ${a.images.length+(a.vmImages?.length||0)} images</h3><div class="k2-stats-row">${[
               ["CPU", (h.cpu * 100).toFixed(1) + "% of " + h.cpus + " cores"],
               ["RAM", formatBytes(h.mem) + " / " + formatBytes(h.maxmem)],
-              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 7 ? " · KVM checks enabled" : " · Update needed")],
+              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 8 ? " · VM image discovery enabled" : " · Update needed")],
               ["Host root · free / total", h.hostTotal ? formatBytes(h.hostFree) + " / " + formatBytes(h.hostTotal) : "Update agent"],
               ["LXD pool · free / total", h.protocol < 2 ? "Update agent" : h.maxdisk ? formatBytes(h.freeDisk) + " / " + formatBytes(h.maxdisk) : "Unavailable · check LXD"],
               ["Configured VPS disks", a.allocated + " GiB"],
@@ -253,7 +253,7 @@ const Normal = (() => {
               )
               .join(
                 "",
-              )}</div>${h.protocol < 7 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>"+(x.type==="qemu"?"KVM":"LXC")+" · alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
+              )}</div>${h.protocol < 8 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>"+(x.type==="qemu"?"KVM":"LXC")+" · alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
           : "Offline · Waiting for the agent to connect.";
       } catch (e) {
         box.textContent = e.message;
@@ -278,7 +278,7 @@ const Normal = (() => {
   systemctl restart alpm-node
   systemctl is-active alpm-node
 )`;
-    return `<p>Update the agent for KVM support, Neofetch branding and owner prompts. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
+    return `<p>Update to agent v8 for local and remote KVM image discovery. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
       <button type="button" class="btn ghost" data-copy="${esc(cmd)}">Copy agent update command</button>`;
   }
   function shell(type, id) {
@@ -339,16 +339,56 @@ const Normal = (() => {
     const templateOnly = f.querySelector("#templateOnly");
     if (templateOnly) templateOnly.onchange = () => schedule();
     let version = 0, timer, submitting = false, preferred = spec.image || "";
+    let blocked=false, refreshing=false, refreshNode=null;
+    let refresh;
+    if (updateVm) {
+      // Keep the actual reason next to the OS selector, including on mobile.
+      image.setAttribute("aria-describedby",status.id);
+      status.className="small vm-note";
+      image.parentElement.append(status);
+      refresh=document.createElement("button");
+      refresh.type="button";
+      refresh.className="btn ghost small";
+      refresh.textContent="Refresh OS list";
+      image.parentElement.append(refresh);
+      refresh.onclick=async()=>{
+        if (refreshing || submitting) return;
+        const id=Number(f.elements.nodeId.value)||refreshNode;
+        if (!id) {
+          status.textContent="Choose one online Normal Node to refresh its OS list.";
+          f.elements.nodeId.focus();
+          return;
+        }
+        clearTimeout(timer);
+        ++version;
+        refreshing=true;
+        buttons();
+        refresh.textContent="Refreshing…";
+        status.textContent="Scanning local and remote VM images…";
+        try {
+          await tracked("/admin/nodes/"+id+"/images",{action:"refresh"},refresh);
+        } catch(e) {
+          toast(e.message,"error");
+        } finally {
+          refreshing=false;
+          refresh.textContent="Refresh OS list";
+          schedule();
+        }
+      };
+    }
     image.onchange = () => { preferred = image.value; buttons(); };
     function buttons() {
-      if (create) create.disabled = !!f.dataset.exhausted || templateOnly.checked || submitting || !image.value || image.disabled;
-      save.disabled = submitting || !image.value || image.disabled;
+      const disabled=blocked || refreshing || submitting || !image.value || image.disabled;
+      if (create) create.disabled = !!f.dataset.exhausted || templateOnly.checked || disabled;
+      save.disabled = disabled;
+      if(refresh)refresh.disabled=refreshing || submitting;
     }
     function schedule(delay = 0) {
       clearTimeout(timer);
       const ticket = ++version;
-      if (!f.isConnected || submitting) return;
-      if (delay !== 15000) {
+      if (!f.isConnected || submitting || refreshing) return;
+      if (delay < 3000) {
+        refreshNode=null;
         image.disabled = true;
         image.innerHTML = opt("", "Checking availability…");
         buttons();
@@ -361,15 +401,24 @@ const Normal = (() => {
         if (f.elements.neofetchHost?.value.trim()) params.set("neofetchHost","1");
         for (const key of ["nodeId","cores","memory","disk"])
           params.set(key, f.elements[key].value);
+        let retry=15000;
         try {
-          const {images,reason} = await api("/admin/servers/normal/images?" + params);
+          const data = await api("/admin/servers/normal/images?" + params);
+          const {images,reason,preview=[],scanning=false}=data;
           if (ticket !== version || submitting) return;
+          const choices=images.length ? images : preview;
+          refreshNode=data.refreshNode;
+          if(scanning && !images.length) retry=3000;
           const current = [...image.options].slice(1).map(x=>x.value);
-          if (image.disabled || JSON.stringify(current)!==JSON.stringify(images)) {
-            image.innerHTML = opt("", images.length ? "Select an OS" : "No available OS") +
-              images.map(x=>opt(x,x.replace(/^vm:/,"Linux · ").replace(/^iso:/,"ISO · "),x===preferred)).join("");
+          const prompt=images.length ? "Select an OS" : preview.length ? "Preview only · deployment blocked" :
+            scanning ? "Scanning VM images…" : updateVm ? "No VM images available" : "No available OS";
+          if (image.disabled || blocked !== (images.length === 0) || JSON.stringify(current)!==JSON.stringify(choices)) {
+            image.innerHTML = opt("",prompt) + choices.map(x=>opt(x,x
+              .replace(/^vm:local:/,"Local VM · ").replace(/^vm:canonical:/,"KVM · ")
+              .replace(/^vm:/,"KVM · ").replace(/^iso:/,"ISO · "),x===preferred)).join("");
           }
-          image.disabled = !images.length;
+          blocked=!images.length;
+          image.disabled = !choices.length;
           if(updateVm)updateVm();
           status.textContent = reason || (preferred && !images.includes(preferred)
             ? "The previous OS is unavailable. Choose another." : "");
@@ -380,7 +429,7 @@ const Normal = (() => {
           status.textContent = err.message;
         }
         buttons();
-        schedule(15000);
+        schedule(retry);
       }, delay);
     }
     f.elements.nodeId.onchange = () => schedule();
@@ -389,7 +438,7 @@ const Normal = (() => {
       f.elements[key].oninput = () => schedule(300);
     schedule();
     bind(f, async (b, button) => {
-      if (submitting || !image.value || image.disabled || ((templateMode || templateOnly.checked) && button !== save)) return;
+      if (blocked || refreshing || submitting || !image.value || image.disabled || ((templateMode || templateOnly.checked) && button !== save)) return;
       submitting = true;
       clearTimeout(timer);
       ++version;

@@ -314,7 +314,12 @@ module.exports = function ({
               addresses: Array.isArray(x.addresses) ? x.addresses.filter(v=>require("node:net").isIP(v)).slice(0,16) : [],
             }));
             w.snapshot = {
-              vmImages:m.images.filter(i=>typeof i==="string" && /^vm:(images|ubuntu):[a-zA-Z0-9._/-]+$/.test(i)),
+              vmImages:m.images.filter(i=>typeof i==="string" && /^vm:(images|ubuntu|canonical|local):[a-zA-Z0-9._/-]+$/.test(i)),
+              imageStatus:{
+                scanning:m.imageStatus?.scanning===true,
+                failed:["ubuntu","images","canonical","local"].filter(key=>
+                  Array.isArray(m.imageStatus?.failed) && m.imageStatus.failed.includes(key)),
+              },
               host: { ...clean(m.host), vm:vm.normalize(m.host.vm), pool:String(m.host.pool || ""), node: "lxd", status: "online" },
               items,
               images: m.images.filter(
@@ -598,6 +603,14 @@ module.exports = function ({
     }
   }
   const create = "/api/admin/servers/normal";
+  const vmCatalog = agent => agent ? [...agent.vmImages,...agent.host.vm.isos.map(x=>"iso:"+x)] : [];
+  function emptyCatalog(agent) {
+    if (agent.host.protocol<8) return "No VM images reported. Update the node agent to v8 under Nodes → View Details";
+    if (agent.imageStatus.scanning) return "Scanning VM images. This list updates automatically";
+    const failed=agent.imageStatus.failed;
+    if (failed.length) return "Image lookup failed for "+failed.join(", ")+". Check node DNS and HTTPS access, then refresh";
+    return "No VM images for "+(agent.host.vm.arch||"this architecture")+". Refresh the catalog, import an LXD VM image or upload an ISO under Nodes";
+  }
   // Preview and creation share the same eligibility checks.
   function deploymentChoices(b,d,image) {
     const selected = num(b.nodeId || 0);
@@ -608,10 +621,10 @@ module.exports = function ({
         const agent = active(n.id);
         const isVM=b.kind==="vm", error=vm.unavailable(n,agent,isVM,b);
         if (error) return {n,error};
-        const available=isVM ? [...agent.vmImages,...agent.host.vm.isos.map(x=>"iso:"+x)] : agent.images;
+        const available=isVM ? vmCatalog(agent) : agent.images;
         if (!b.saveTemplate && typeof b.neofetchHost === "string" && b.neofetchHost.trim() && agent.host.protocol < 6)
           return {n,error:"Update agent to v6 or leave Neofetch Host blank"};
-        if (!available.length) return {n,error:"No compatible images reported"};
+        if (!available.length) return {n,error:isVM?emptyCatalog(agent):"No compatible images reported"};
         if (image !== undefined && !available.includes(image))
           return {n,error:"Selected OS unavailable"};
         return {n,images:available,...(b.saveTemplate===true ? {score:0} : capacity(n,d))};
@@ -623,6 +636,13 @@ module.exports = function ({
     const images = [...new Set(choices.filter(x=>!x.error).flatMap(x=>x.images))].sort();
     s.set("Cache-Control","no-store").json({
       images,
+      // A blocked node can still have images. Only the deployable list above
+      // participates in placement, Discord suggestions and actual creation.
+      ...(b.kind==="vm" ? {
+        preview:images.length ? [] : [...new Set(choices.flatMap(x=>vmCatalog(active(x.n.id))))].sort(),
+        refreshNode:choices.length===1 && active(choices[0].n.id) ? choices[0].n.id : null,
+        scanning:choices.some(x=>active(x.n.id)?.imageStatus.scanning)
+      } : {}),
       reason: images.length ? "" : choices.map(x=>x.n.name+": "+x.error).join(" | ") || "No enabled Normal Node"
     });
   }));

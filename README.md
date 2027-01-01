@@ -2,7 +2,7 @@
  
 **Normal Node edition** · Start with [NORMAL-NODES.md](NORMAL-NODES.md) for installation, migration, testing and the LXD API. The upstream guide below covers the original Proxmox features.
 
-**Normal Node KVM** · [Set up agent v7, test virtualization and deploy Linux or ISO guests](normal/KVM.md).
+**Normal Node KVM** · [Set up agent v8, test virtualization and deploy Linux or ISO guests](normal/KVM.md).
 
 **Automatic Neofetch branding** · New Linux deployments on agent v6 or later install Neofetch if needed and show **VIP Host** for root. [Update an existing agent or customize the label](normal/UPDATE.md).
 

@@ -15,7 +15,7 @@ pm2 restart alpm
 The panel adds node policy columns and a VM activity table on startup. Keep the same database, session secret and encryption key. No new environment variables are required.
 
 1. Under **Admin → Nodes → View Details**, use **Copy agent update command** on each older Normal Node. Run that exact command as root in a separate SSH session on the node. It verifies the download and saves the previous agent. Terminals disconnect during restart. [Agent upgrade details](UPDATE.md).
-2. Wait for **Agent protocol v7**. Fresh installs from this branch already include it.
+2. Wait for **Agent protocol v8**. Fresh installs from this branch already include it.
 3. The browser display uses a local ES module build of spice-html5 on the **panel host**. On a supported Debian or Ubuntu release install it with `sudo apt-get update && sudo apt-get install -y spice-html5`. Check for `/usr/share/spice-html5/src/main.js`. Without the viewer, serial and Linux shell access remain available where supported. Use HTTPS and forward WebSocket upgrades for `/ws/normal/` and `/ws/normal-agent`.
 4. In **KVM virtual machines**, review access to `/dev/kvm`, QEMU, firmware and virtual TPM. For a missing device or denied nested virtualization contact the host provider. For a missing driver, inspect `lxc warning list` and `lxc warning show UUID`. The firmware and TPM indicators are local file checks. The boot test is the readiness check.
 5. **Install KVM packages** is optional. On x86-64 Debian or Ubuntu using native LXD, first schedule downtime and stop all guests. Confirm the node name. The agent runs apt for QEMU, OVMF and swtpm, then restarts the LXD service. A package install can affect existing packages. This action skips snap LXD, which bundles its VM runtime. The panel never automatically restarts LXD during a normal upgrade.
@@ -29,6 +29,13 @@ Choose **Create VPS → Normal Node · KVM**. Select a node or use automatic pla
 Set the owner, hostname, Linux account, password, resources and expiration. Disk bandwidth limits are in MB/s and network limits use Mbit/s. Zero leaves a rate unlimited. UEFI is the default. Enable Secure Boot only for compatible signed images. Optional TPM support depends on LXD and swtpm. Guest swap is managed inside the VM.
 
 **VM Templates → Create Template → Normal Node · KVM** saves a reusable configuration. Templates exclude passwords, SSH keys and manual addresses. Use **Manage IPs** for the default bridge's private IPv4 pool. The agent validates availability, the panel reserves an address at dispatch and releases it on failure or deletion. A late guest agent or unconfirmed DHCP address can leave a running VM with a warning in **Edit VPS Specs**. Check the guest, then set the Linux password and apply branding there if needed.
+
+### If the OS dropdown is empty
+
+1. Check **Nodes → View Details** for agent v8. For older agents use **Copy agent update command** on an idle node. Updating the panel alone leaves its agent unchanged.
+2. In **Create VPS → Normal Node · KVM**, select the node and click **Refresh OS list**. The message below the selector distinguishes a scan in progress, a failed image lookup and a placement restriction. If the form says **Preview only**, resolve the boot test, policy or resource warning before deploying.
+3. The agent checks VM images on the host and the configured `ubuntu:` and `images:` registries. When `images:` returns no matching VM, the agent also checks Canonical's public LXD image server with temporary client settings. This leaves existing remotes unchanged. Local VM images work without aliases. Container images cannot boot as VMs.
+4. If no VM images appear, check `lxc image list local:`, `lxc image list ubuntu:` and `journalctl -u alpm-node -n 50` on the node. Verify the VM image architecture matches the host. An ISO uploaded under **Nodes → ISO library** is another option.
 
 ## Install from ISO
 

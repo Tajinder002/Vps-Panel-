@@ -16,7 +16,7 @@ If you cannot use the copy button, run the following as root on each enrolled No
   tmp=$(mktemp ./agent-update.XXXXXX)
   trap 'rm -f "$tmp"' EXIT
   curl -fsS --proto '=https' --max-time 90 "$(cat panel)/normal/agent" -o "$tmp"
-  grep -q 'protocol=7,' "$tmp" || { echo "Update the panel first"; exit 1; }
+  grep -q 'protocol=8,' "$tmp" || { echo "Update the panel first"; exit 1; }
   /usr/bin/python3 -m py_compile "$tmp"
   cp -p agent.py agent.py.previous
   mv "$tmp" agent.py
@@ -29,7 +29,7 @@ If this update fails to start, restore the saved agent with `cd /opt/alpm-node &
 
 ## Automatic Neofetch setup
 
-New nodes enrolled from this branch get [agent v7 with KVM support](KVM.md) automatically. Update existing agents once using the steps above. The panel applies additive database updates on startup. Keep your existing environment variables.
+New nodes enrolled from this branch get [agent v8 with KVM support](KVM.md) automatically. Update existing agents once using the steps above. The panel applies additive database updates on startup. Keep your existing environment variables.
 
 Creating or reinstalling an LXD VPS sets the Host line in root’s Neofetch configuration to **VIP Host** by default. Set a different **Neofetch Host** on the template or creation form if needed. Clear it to skip the automatic installation and use standard detection. This changes the displayed model only. It leaves the hostname, virtualization and account permissions alone.
 
@@ -46,4 +46,4 @@ Existing VPSs stay unchanged until an admin applies the setting or reinstalls th
 
 The pool does not provision public IPs. Use your existing port forwarding for external access. Keep addresses reserved for the pool outside the dynamic DHCP range where possible. Adding a free address to the panel alone does not reserve it in LXD until deployment. If a lease conflicts or the guest fails to acquire the selected address, check the bridge and DHCP configuration before retrying.
 
-Once **Agent protocol** shows **v7**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.
+Once **Agent protocol** shows **v8**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.
