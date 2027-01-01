@@ -4,7 +4,9 @@ Update the panel first. Wait for any deployment, reinstall or image job to finis
 
 ## Update an existing Normal Node
 
-Run the following as root on each enrolled Normal Node. It downloads the new agent from the configured HTTPS panel and backs up the previous agent. It preserves the existing node secret, LXD containers, and panel database.
+Go to **Admin → Nodes**, open the Normal Node and check **Agent protocol**. If it shows an older version, click **Copy agent update command** when the node is idle. Run the command as root on the LXD host. Prefer a separate SSH session since the agent will restart. The copied command checks the download against the SHA-256 hash of the agent bundled with your panel.
+
+If you cannot use the copy button, run the following as root on each enrolled Normal Node. It downloads the new agent from the configured HTTPS panel and backs up the previous agent. It preserves the existing node secret, LXD containers, and panel database.
 
 ```bash
 (
@@ -14,7 +16,7 @@ Run the following as root on each enrolled Normal Node. It downloads the new age
   tmp=$(mktemp ./agent-update.XXXXXX)
   trap 'rm -f "$tmp"' EXIT
   curl -fsS --proto '=https' --max-time 90 "$(cat panel)/normal/agent" -o "$tmp"
-  grep -q 'protocol=4,' "$tmp" || { echo "Update the panel first"; exit 1; }
+  grep -q 'protocol=5,' "$tmp" || { echo "Update the panel first"; exit 1; }
   /usr/bin/python3 -m py_compile "$tmp"
   cp -p agent.py agent.py.previous
   mv "$tmp" agent.py
@@ -34,4 +36,4 @@ If this update fails to start, restore the saved agent with `cd /opt/alpm-node &
 
 The pool does not provision public IPs. Use your existing port forwarding for external access. Keep addresses reserved for the pool outside the dynamic DHCP range where possible. Adding a free address to the panel alone does not reserve it in LXD until deployment. If a lease conflicts or the guest fails to acquire the selected address, check the bridge and DHCP configuration before retrying.
 
-Reconnect to the VPS through the panel terminal. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.
+Once **Agent protocol** shows **v5**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.

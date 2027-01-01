@@ -180,7 +180,7 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=4,
+        protocol=5,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -524,16 +524,33 @@ def close_shell(key):
 
 
 def container_shell(n, owner):
-    # Treat owner names strictly as labels, never as shell syntax.
+    # The owner is a prompt label only. Never pass shell syntax from a username.
     label = re.sub(r"[^a-zA-Z0-9_.-]", "-", str(owner or ""))[:64] or "vps"
+    # Apply the panel prompt after startup files, which can replace both PS1
+    # and PROMPT_COMMAND. The here-document leaves stdin attached to the PTY.
+    startup = r"""
+cd "$HOME" || cd /
+if [ -x /bin/bash ] && [ -d /dev/fd ]; then
+    exec /bin/bash --rcfile /dev/fd/3 -i 3<<'PANEL_RC'
+exec 3<&-
+if [ -r /etc/profile ]; then . /etc/profile; fi
+if [ -r ~/.bash_profile ]; then . ~/.bash_profile
+elif [ -r ~/.bash_login ]; then . ~/.bash_login
+elif [ -r ~/.profile ]; then . ~/.profile
+elif [ -r ~/.bashrc ]; then . ~/.bashrc
+fi
+unset PROMPT_COMMAND
+PS1='\u@__OWNER__:\w\$ '
+PANEL_RC
+fi
+unset ENV
+export PS1='root@__OWNER__:# '
+exec /bin/sh -i
+"""
     return [
         "lxc", "exec", n, "--mode=interactive", "--env", "TERM=xterm-256color",
-        "--env", "HOME=/root", "--env", "PS1=root@" + label + ":# ",
-        "--env", r"PROMPT_COMMAND=PS1='\u@" + label + r":\w\$ '; unset PROMPT_COMMAND",
-        "--", "/bin/sh", "-c",
-        'cd /root || cd /; '
-        'if [ -x /bin/bash ]; then exec /bin/bash -il; fi; '
-        'unset PROMPT_COMMAND; exec /bin/sh -il',
+        "--env", "HOME=/root", "--", "/bin/sh", "-c",
+        startup.replace("__OWNER__", label),
     ]
 
 

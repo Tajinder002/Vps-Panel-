@@ -66,6 +66,7 @@ module.exports = function ({
   db.exec(
     "CREATE TABLE IF NOT EXISTS normal_keys(node INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,digest TEXT UNIQUE,until_ms INTEGER);CREATE UNIQUE INDEX IF NOT EXISTS normal_server ON servers(node_id,vmid) WHERE lxd IS NOT NULL",
   );
+  const agentChecksum = hash(fs.readFileSync(__dirname + "/agent.py"));
   const peers = new Map(),
     history = new Map(),
     terms = new Map(),
@@ -501,6 +502,7 @@ module.exports = function ({
       if (r.path === "/details" && r.method === "GET")
         return s.json({
           ...active(n.id),
+          agentChecksum,
           maintenance: !!n.maintenance,
           online: !!active(n.id),
           caps: JSON.parse(n.caps),

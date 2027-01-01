@@ -227,6 +227,7 @@ const Normal = (() => {
           ? `<h3>Online · ${a.items.length} containers · ${a.images.length} images</h3><div class="k2-stats-row">${[
               ["CPU", (h.cpu * 100).toFixed(1) + "% of " + h.cpus + " cores"],
               ["RAM", formatBytes(h.mem) + " / " + formatBytes(h.maxmem)],
+              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 5 ? " · Owner prompts enabled" : " · Update needed")],
               ["Host root · free / total", h.hostTotal ? formatBytes(h.hostFree) + " / " + formatBytes(h.hostTotal) : "Update agent"],
               ["LXD pool · free / total", h.protocol < 2 ? "Update agent" : h.maxdisk ? formatBytes(h.freeDisk) + " / " + formatBytes(h.maxdisk) : "Unavailable · check LXD"],
               ["Configured VPS disks", a.allocated + " GiB"],
@@ -246,7 +247,7 @@ const Normal = (() => {
               )
               .join(
                 "",
-              )}</div>${a.items.map((x) => "<p>alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
+              )}</div>${h.protocol < 5 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
           : "Offline · Waiting for the agent to connect.";
       } catch (e) {
         box.textContent = e.message;
@@ -254,6 +255,25 @@ const Normal = (() => {
       if (box.isConnected) setTimeout(update, 6000);
     }
     await update();
+  }
+  function agentUpdate(checksum) {
+    if (!/^[a-f0-9]{64}$/.test(checksum)) return "";
+    const cmd = `(
+  set -eu
+  cd /opt/alpm-node
+  test -s secret && test -s panel && test -f agent.py || exit 1
+  tmp=$(mktemp ./agent-update.XXXXXX)
+  trap 'rm -f "$tmp"' EXIT
+  curl -fsS --proto '=https' --max-time 90 "$(cat panel)/normal/agent" -o "$tmp"
+  echo "${checksum}  $tmp" | sha256sum -c -
+  /usr/bin/python3 -m py_compile "$tmp"
+  cp -p agent.py agent.py.previous
+  mv "$tmp" agent.py
+  systemctl restart alpm-node
+  systemctl is-active alpm-node
+)`;
+    return `<p>Update the agent to show owner usernames in VPS terminals. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
+      <button type="button" class="btn ghost" data-copy="${esc(cmd)}">Copy agent update command</button>`;
   }
   function shell(type, id) {
     const params = new URLSearchParams({type, id});
