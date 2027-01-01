@@ -622,6 +622,16 @@ module.exports = function ({
         "Use a hostname of 2–63 letters, digits or hyphens",
       );
       if (b.saveTemplate === true) {
+        if (b.updateTemplateId != null) {
+          const id = num(b.updateTemplateId, 1);
+          const result = run(
+            "UPDATE vm_templates SET name=?,node_id=?,template_source=?,cores=?,memory=?,swap=?,disk_size=?,lxd=? WHERE id=? AND lxd IS NOT NULL",
+            name, n.id, image, d.cores, d.memory, d.swap, d.disk, JSON.stringify({ ...d, image }), id,
+          );
+          check(result.changes === 1, "Normal Node template not found", 404);
+          audit(r.user.id, "normal_template_update", String(id), r);
+          return s.json({ id });
+        }
         const id = run(
           "INSERT INTO vm_templates(name,type,node_id,template_source,cores,memory,swap,disk_size,lxd) VALUES(?,'lxc',?,?,?,?,?,?,?)",
           name,

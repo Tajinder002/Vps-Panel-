@@ -283,17 +283,19 @@ const Normal = (() => {
  <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
  ${limits(spec)}${startup(spec.startup)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
  ${renew(false)}<label><input type="checkbox" id="templateOnly" style="width:auto"> Template only · ignore current capacity</label><p id="osAvailability" role="status"></p><div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save the image, resources and startup policy. Edit or deploy saved specs from Templates.</p></form></section>`;
-    const f = $("#normalDeploy");
+    bindDeployment($("#normalDeploy"), spec);
+  }
+  function bindDeployment(f, spec, templateMode = false, templateId) {
     const image = f.elements.image;
     const status = f.querySelector("#osAvailability");
-    const create = f.querySelector("button[type=submit]");
+    const create = !templateMode && f.querySelector("button[type=submit]");
     const save = f.querySelector("#saveNormal");
     const templateOnly = f.querySelector("#templateOnly");
-    templateOnly.onchange = () => schedule();
+    if (templateOnly) templateOnly.onchange = () => schedule();
     let version = 0, timer, submitting = false, preferred = spec.image || "";
     image.onchange = () => { preferred = image.value; };
     function buttons() {
-      create.disabled = templateOnly.checked || submitting || !image.value || image.disabled;
+      if (create) create.disabled = (templateMode || templateOnly.checked) || submitting || !image.value || image.disabled;
       save.disabled = submitting || !image.value || image.disabled;
     }
     function schedule(delay = 0) {
@@ -308,7 +310,7 @@ const Normal = (() => {
       timer = setTimeout(async () => {
         if (!f.isConnected || submitting) return;
         const params = new URLSearchParams();
-        if (templateOnly.checked) params.set("template","1");
+        if ((templateMode || templateOnly.checked)) params.set("template","1");
         for (const key of ["nodeId","cores","memory","disk"])
           params.set(key, f.elements[key].value);
         try {
@@ -337,7 +339,7 @@ const Normal = (() => {
       f.elements[key].oninput = () => schedule(300);
     schedule();
     bind(f, async (b, button) => {
-      if (submitting || !image.value || image.disabled || (templateOnly.checked && button !== save)) return;
+      if (submitting || !image.value || image.disabled || ((templateMode || templateOnly.checked) && button !== save)) return;
       submitting = true;
       clearTimeout(timer);
       ++version;
@@ -345,6 +347,7 @@ const Normal = (() => {
       try {
         b.autoRenew = !!b.autoRenew;
         b.saveTemplate = button.id === "saveNormal";
+        if (templateId) b.updateTemplateId = templateId;
         if (b.expiresAt) b.expiresAt = new Date(b.expiresAt).toISOString();
         const r = await tracked("/admin/servers/normal", b, button);
         location.href = b.saveTemplate ? "/admin/templates" : "/servers/" + r.id;
@@ -418,21 +421,20 @@ const Normal = (() => {
           }),
       );
   }
-  function templates(c, list) {
-    c.insertAdjacentHTML(
-      "afterbegin",
-      `<section class="panel" style="margin-bottom:18px"><div class="page-head"><h3>Normal Node templates</h3><a class="btn ghost" href="/admin/create-vps?normal=0">New LXD template</a></div>${list.map((t) => `<div class="actions"><b>${esc(t.name)}</b> · ${esc(t.template_source)} · ${t.cores} CPU · ${t.memory} MiB · ${t.disk_size} GiB <a class="btn primary" href="/admin/create-vps?normal=${t.node_id}&template=${t.id}">Use template</a>${btn("Delete", "removeTemplate" + t.id)}</div>`).join("")}</section>`,
-    );
-    for (const t of list)
-      $("#removeTemplate" + t.id).onclick = async () => {
-        if (confirm("Delete this template?"))
-          try {
-            await api("/admin/templates/" + t.id, { method: "DELETE" });
-            await renderPage();
-          } catch (e) {
-            toast(e.message, "error");
-          }
-      };
+  async function templateModal(id) {
+    const d = await api("/admin/servers/normal");
+    const template = d.templates.find(t => t.id === Number(id));
+    if (id && !template) throw new Error("This template no longer exists.");
+    const spec = template ? JSON.parse(template.lxd) : {};
+    const sel = template?.node_id || 0;
+    showModal(`${heading(template ? "Edit LXD Template" : "Create LXD Template")}
+      <form id="normalTemplate">
+       <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Template name", template?.name || "", "text", "minlength=2 maxlength=63")}</div>
+      ${limits(spec)}${startup(spec.startup)}
+      <p id="osAvailability" role="status"></p>
+      <div class="actions"><button class="btn primary" type="submit" id="saveNormal">Save Template</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
+    bindDeployment($("#normalTemplate"), spec, true, template?.id);
   }
-  return { add, edit, details, deploy, shell, manage, templates };
+  return { add, edit, details, deploy, shell, manage, templateModal };
 })();
