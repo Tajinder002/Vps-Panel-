@@ -1,4 +1,4 @@
-# Normal Node private IPv4 and terminal update
+# Normal Node updates and automatic Neofetch setup
 
 Update the panel first. Wait for any deployment, reinstall or image job to finish before restarting services. The agent restart disconnects open panel terminals. You can reconnect after the node shows online.
 
@@ -16,7 +16,7 @@ If you cannot use the copy button, run the following as root on each enrolled No
   tmp=$(mktemp ./agent-update.XXXXXX)
   trap 'rm -f "$tmp"' EXIT
   curl -fsS --proto '=https' --max-time 90 "$(cat panel)/normal/agent" -o "$tmp"
-  grep -q 'protocol=5,' "$tmp" || { echo "Update the panel first"; exit 1; }
+  grep -q 'protocol=6,' "$tmp" || { echo "Update the panel first"; exit 1; }
   /usr/bin/python3 -m py_compile "$tmp"
   cp -p agent.py agent.py.previous
   mv "$tmp" agent.py
@@ -25,7 +25,17 @@ If you cannot use the copy button, run the following as root on each enrolled No
 )
 ```
 
-If this update fails to start, restore the saved agent with `cd /opt/alpm-node && cp -p agent.py.previous agent.py && systemctl restart alpm-node`. The previous agent cannot use private IP pools.
+If this update fails to start, restore the saved agent with `cd /opt/alpm-node && cp -p agent.py.previous agent.py && systemctl restart alpm-node`. Rolling back disables automatic Neofetch setup.
+
+## Automatic Neofetch setup
+
+New nodes enrolled from this branch get agent v6 automatically. Update existing agents once using the steps above. No database migration or new environment variables are needed.
+
+Creating or reinstalling an LXD VPS sets the Host line in root’s Neofetch configuration to **VIP Host** by default. Set a different **Neofetch Host** on the template or creation form if needed. Clear it to skip the automatic installation and use standard detection. This changes the displayed model only. It leaves the hostname, virtualization and account permissions alone.
+
+The agent keeps an existing Neofetch installation. If it is missing, the node downloads the [upstream Neofetch 7.1.0 script](https://github.com/dylanaraps/neofetch/blob/7.1.0/neofetch) once per agent process, verifies its SHA-256 digest and installs it inside the guest under `/usr/local/bin`. The guest also verifies the transferred script. APT, APK or DNF can supply missing Bash or install the distribution package if the download fails. Package availability depends on the image and network access.
+
+Existing VPSs stay unchanged until an admin applies the setting or reinstalls the OS. To apply without a restart, open the running VPS, select **Edit → VPS branding** and click **Apply Neofetch Host**. The agent backs up the first existing root configuration with a `.before-panel` suffix. Run `neofetch` in a root terminal to verify the Host line. If setup fails, the deployment still completes and the edit page shows a warning. Retry there after checking network access and available disk space.
 
 ## Using the pool
 
@@ -36,4 +46,4 @@ If this update fails to start, restore the saved agent with `cd /opt/alpm-node &
 
 The pool does not provision public IPs. Use your existing port forwarding for external access. Keep addresses reserved for the pool outside the dynamic DHCP range where possible. Adding a free address to the panel alone does not reserve it in LXD until deployment. If a lease conflicts or the guest fails to acquire the selected address, check the bridge and DHCP configuration before retrying.
 
-Once **Agent protocol** shows **v5**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.
+Once **Agent protocol** shows **v6**, close the existing terminal and open a new VPS terminal. The prompt is applied after Bash reads its startup files, including on existing containers. The prompt uses the VPS owner's panel username after @. Linux account privileges, internal container names, host terminals and SSH sessions stay unchanged.

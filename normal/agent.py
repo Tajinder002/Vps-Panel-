@@ -2,6 +2,8 @@
 
 import uuid
 import ipaddress
+import hashlib
+import functools
 import fcntl, struct, termios
 import asyncio, base64, json, os, platform, pty, re, signal, subprocess, time
 from pathlib import Path
@@ -180,7 +182,7 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=5,
+        protocol=6,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -302,6 +304,111 @@ def configure(n, d):
     lxc("config", "edit", n, stdin=json.dumps(cfg))
 
 
+# The upstream 7.1.0 script includes its MIT license. Download at most once
+# per agent process and never run it on the host.
+NEOFETCH_SHA256 = "3dc33493e54029fb1528251552093a9f9a2894fcf94f9c3a6f809136a42348c7"
+
+
+@functools.lru_cache(maxsize=1)
+def neofetch_source():
+    result = subprocess.run(
+        ["curl", "-fsS", "--proto", "=https", "--max-time", "15",
+         "--max-filesize", "524288",
+         "https://raw.githubusercontent.com/dylanaraps/neofetch/7.1.0/neofetch"],
+        capture_output=True, check=True, timeout=20,
+    )
+    if hashlib.sha256(result.stdout).hexdigest() != NEOFETCH_SHA256:
+        raise ValueError("Neofetch download failed verification")
+    return result.stdout.decode("utf-8")
+
+
+def install_neofetch(n):
+    # The script and package managers below run only in the guest.
+    cmd = ("exec", n, "--mode=non-interactive", "--", "/bin/sh", "-ec")
+    try:
+        source = neofetch_source()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # A network-restricted node may still have working guest mirrors.
+        source = ""
+    lxc(*cmd, r"""
+command -v neofetch >/dev/null && exit 0
+install_package() {
+    if command -v apk >/dev/null; then
+        apk add --no-cache "$1"
+    elif command -v apt-get >/dev/null; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+        apt-get -o DPkg::Lock::Timeout=20 install -qq -y --no-install-recommends "$1"
+    elif command -v dnf >/dev/null; then
+        dnf -q -y install "$1"
+    else
+        echo "No supported package manager for $1" >&2
+        exit 1
+    fi
+}
+if [ "$1" = package ]; then
+    install_package neofetch </dev/null
+else
+    if ! command -v bash >/dev/null; then install_package bash </dev/null; fi
+    dest=/usr/local/bin/neofetch
+    mkdir -p /usr/local/bin
+    tmp=$(mktemp /usr/local/bin/.neofetch.XXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    cat >"$tmp"
+    echo "$2  $tmp" | sha256sum -c - >/dev/null
+    chmod 755 "$tmp"
+    ln "$tmp" "$dest"
+fi
+command -v neofetch >/dev/null
+""", "install-neofetch", "script" if source else "package", NEOFETCH_SHA256,
+        stdin=source, timeout=150)
+
+
+def neofetch_host(n, label):
+    """Configure root’s Host label and install Neofetch if needed."""
+    if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9 ._-]{0,48}", label):
+        raise ValueError("Invalid Neofetch Host label")
+    # Never execute guest config. Build a replacement in the same directory
+    # and keep the first original for recovery. Empty label removes our line.
+    script = r"""
+set -eu
+umask 077
+dir="$HOME/.config/neofetch"
+file="$dir/config.conf"
+if [ ! -e "$file" ] && [ -f "$dir/config" ]; then file="$dir/config"; fi
+if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    echo "Expected a regular Neofetch config" >&2
+    exit 1
+fi
+if [ -z "$1" ] && [ ! -f "$file" ]; then exit 0; fi
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.panel.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+if [ -f "$file" ]; then
+    if [ -z "$1" ] && ! grep -q '# alpm-neofetch-host$' "$file"; then exit 0; fi
+    if [ ! -e "$file.before-panel" ] && [ ! -L "$file.before-panel" ]; then
+        cp -p "$file" "$file.before-panel"
+    fi
+    awk '
+        /^get_model\(\) .*# alpm-neofetch-host$/ { next }
+        /^[[:space:]]*prin "Host" "(VIP Host|LXD Container)"[[:space:]]*$/ {
+            print "    info \"Host\" model"; next
+        }
+        { print }
+    ' "$file" >"$tmp"
+fi
+if [ -n "$1" ]; then
+    printf "get_model() { model='%s'; } # alpm-neofetch-host\\n" "$1" >>"$tmp"
+fi
+mv -f "$tmp" "$file"
+if [ -n "$1" ] && ! command -v neofetch >/dev/null; then echo install; fi
+"""
+    result = lxc("exec", n, "--mode=non-interactive", "--env", "HOME=/root",
+        "--", "/bin/sh", "-ec", script, "panel-neofetch", label)
+    if result.strip() == "install":
+        install_neofetch(n)
+
+
 def credentials(n, d):
     user = d["username"]
     if not re.fullmatch("[a-z_][a-z0-9_-]{0,30}", user):
@@ -404,6 +511,16 @@ def operation(op, d, progress=lambda stage: None):
                 lxc("delete", n + "/" + snapshot, timeout=900)
             except Exception as exc:
                 print("Snapshot retained:", snapshot, exc)
+        if d.get("neofetchHost"):
+            # A cosmetic failure must never roll back a working deployment.
+            try:
+                progress("neofetch")
+                neofetch_host(n, d["neofetchHost"])
+            except Exception as exc:
+                print("Neofetch setting failed:", n, exc)
+                return {"neofetchPending": True}
+    elif op == "neofetch":
+        neofetch_host(n, d["neofetchHost"])
     elif op in ("snapshot", "restore"):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,29}", d["label"]):
             raise ValueError("Invalid snapshot name")

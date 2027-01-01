@@ -14,6 +14,11 @@ function num(x, min = 0, max = 10000000) {
   );
   return x;
 }
+function neofetchHost(value) {
+  check(typeof value === "string" && /^[A-Za-z0-9 ._-]{0,48}$/.test(value),
+    "Use up to 48 letters, numbers, spaces, dots, dashes or underscores for Neofetch Host");
+  return value.trim();
+}
 function startup(value = "restore") {
   check(["restore", "off"].includes(value), "Invalid startup policy");
   return value;
@@ -88,13 +93,15 @@ module.exports = function ({
     BEGIN SELECT RAISE(ABORT,'VPS creation in progress for this user'); END`);
   const stages = new Map();
   const progress = new (require("node:events").EventEmitter)();
-  const labels = {image:"Checking image",init:"Creating container",configure:"Applying limits and network",start:"Starting container",credentials:"Configuring login"};
+  const labels = {image:"Checking image",init:"Creating container",configure:"Applying limits and network",start:"Starting container",credentials:"Configuring login",neofetch:"Installing and configuring Neofetch"};
   const pools = require("./ip-pool")({app,admin,db,active,call,wrap,check,audit});
   const pending = id => get("SELECT key,operation,vmid,started FROM normal_operations WHERE node=? AND result IS NULL", id);
   function dispatch(r,s,n,operation,data,payload) {
     const w = peers.get(n.id);
     check(w?.readyState === 1 && w.snapshot?.host.protocol >= 2,
       "Update the Normal Node agent before creating or reinstalling a VPS",409);
+    if (payload.spec?.neofetchHost)
+      check(w.snapshot.host.protocol >= 6, "Update the Normal Node agent to v6 to use Neofetch branding.",409);
     const key = token();
     db.transaction(() => {
       if (operation === "create" && r.body.poolTemplateId) {
@@ -126,6 +133,7 @@ module.exports = function ({
     const {image,name} = spec;
     let id = serverId;
     if (!m.error) {
+      spec.neofetchPending = !!m.result?.neofetchPending;
       if (job.operation === "create") {
         id = run(
           "INSERT INTO servers(user_id,node_id,vmid,type,pve_node,name,lxd,os_type,os_label,provision_mode,duration_days,expires_at,auto_renew) VALUES(?,?,?,'lxc','lxd',?,?,?,?,'lxd',?,?,?)",
@@ -577,6 +585,8 @@ module.exports = function ({
         if (n.maintenance && !b.saveTemplate) return {n,error:"Maintenance mode. New deployments paused"};
         const agent = active(n.id);
         if (!agent) return {n,error:"Offline"};
+        if (!b.saveTemplate && typeof b.neofetchHost === "string" && b.neofetchHost.trim() && agent.host.protocol < 6)
+          return {n,error:"Update agent to v6 or leave Neofetch Host blank"};
         if (!agent.images.length) return {n,error:"No compatible images reported"};
         if (image !== undefined && !agent.images.includes(image))
           return {n,error:"Selected OS unavailable"};
@@ -628,6 +638,8 @@ module.exports = function ({
       const choices = deploymentChoices(b,d,image);
       const n = choices.filter(x=>!x.error).sort((a,b)=>b.score-a.score)[0]?.n;
       check(n,choices.map(x=>x.n.name+": "+x.error).join(" | ") || "No enabled Normal Node",409);
+      // Older API clients and agents can still provision unbranded guests.
+      d.neofetchHost = neofetchHost(b.neofetchHost ?? (active(n.id)?.host.protocol >= 6 ? "VIP Host" : ""));
       const name = b.name;
       check(
         typeof name === "string" &&
@@ -724,6 +736,7 @@ module.exports = function ({
             "delete",
             "edit",
             "password",
+            "neofetch",
             "reinstall",
             "forward",
             "owner",
@@ -751,6 +764,13 @@ module.exports = function ({
           run("UPDATE servers SET user_id=? WHERE id=?", user, id);
         } else {
           let data = { vmid };
+          if (op === "neofetch") {
+            check(active(n.id)?.host.protocol >= 6, "Bring the node online and update its agent to v6.",409);
+            check(active(n.id).items.some(x=>x.vmid===Number(vmid) && x.status==="running"),
+              "Start the VPS before updating its Neofetch Host.",409);
+            spec.neofetchHost = data.neofetchHost = neofetchHost(r.body.neofetchHost);
+            spec.neofetchPending = false;
+          }
           if (op === "edit") {
             if (r.body.autoRenew)
               check(row.duration_days > 0, "Renew with a duration first");
@@ -781,6 +801,8 @@ module.exports = function ({
               active(n.id)?.images.includes(r.body.image),
               "Unavailable image",
             );
+            if (spec.neofetchHost == null && active(n.id)?.host.protocol >= 6)
+              spec.neofetchHost = "VIP Host";
             spec.image = r.body.image;
             Object.assign(data, spec);
           }

@@ -33,6 +33,11 @@ const Normal = (() => {
       button.textContent = "Running · " + Math.max(0, Math.floor((Date.now()-result.started)/1000)) + "s";
     }
   }
+  const branding = spec => `<div class="field">
+    <label>Neofetch Host</label>
+    <input name="neofetchHost" maxlength="48" value="${esc(spec.neofetchHost ?? "VIP Host")}" placeholder="Automatic detection">
+    <p class="small muted">Agent v6 installs Neofetch and sets the Host line for root. Leave blank to skip installation and use automatic detection.</p>
+  </div>`;
   const startup = (mode) => choice("startup", "After host reboot",
     opt("restore", "Restore previous power state", mode !== "off") +
     opt("off", "Keep stopped", mode === "off"));
@@ -227,7 +232,7 @@ const Normal = (() => {
           ? `<h3>Online · ${a.items.length} containers · ${a.images.length} images</h3><div class="k2-stats-row">${[
               ["CPU", (h.cpu * 100).toFixed(1) + "% of " + h.cpus + " cores"],
               ["RAM", formatBytes(h.mem) + " / " + formatBytes(h.maxmem)],
-              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 5 ? " · Owner prompts enabled" : " · Update needed")],
+              ["Agent protocol", "v" + Number(h.protocol || 0) + (h.protocol >= 6 ? " · Neofetch enabled" : " · Update needed")],
               ["Host root · free / total", h.hostTotal ? formatBytes(h.hostFree) + " / " + formatBytes(h.hostTotal) : "Update agent"],
               ["LXD pool · free / total", h.protocol < 2 ? "Update agent" : h.maxdisk ? formatBytes(h.freeDisk) + " / " + formatBytes(h.maxdisk) : "Unavailable · check LXD"],
               ["Configured VPS disks", a.allocated + " GiB"],
@@ -247,7 +252,7 @@ const Normal = (() => {
               )
               .join(
                 "",
-              )}</div>${h.protocol < 5 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
+              )}</div>${h.protocol < 6 && !a.job ? agentUpdate(a.agentChecksum) : ""}${a.items.map((x) => "<p>alpm-" + x.vmid + " · " + x.status + " · " + formatBytes(x.mem) + "</p>").join("")}`
           : "Offline · Waiting for the agent to connect.";
       } catch (e) {
         box.textContent = e.message;
@@ -272,7 +277,7 @@ const Normal = (() => {
   systemctl restart alpm-node
   systemctl is-active alpm-node
 )`;
-    return `<p>Update the agent to show owner usernames in VPS terminals. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
+    return `<p>Update the agent for Neofetch branding and owner prompts. Wait for running jobs to finish, then run this as root on the node host. Restarting the agent disconnects panel terminals.</p>
       <button type="button" class="btn ghost" data-copy="${esc(cmd)}">Copy agent update command</button>`;
   }
   function shell(type, id) {
@@ -301,7 +306,7 @@ const Normal = (() => {
     const sel = template?.node_id || Number(mode);
     box.innerHTML = `<section class="panel"><h2>Deploy Linux container</h2><p>Automatic placement uses available capacity on nodes with the selected image.</p><form id="normalDeploy">
  <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
- ${limits(spec)}${startup(spec.startup)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
+ ${limits(spec)}${startup(spec.startup)}${branding(spec)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
  ${renew(false)}<label><input type="checkbox" id="templateOnly" style="width:auto"> Template only · ignore current capacity</label><p id="osAvailability" role="status"></p><div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save the image, resources and startup policy. Edit or deploy saved specs from Templates.</p></form></section>`;
     const form = $("#normalDeploy");
     if (template) {
@@ -350,6 +355,7 @@ const Normal = (() => {
         if (!f.isConnected || submitting) return;
         const params = new URLSearchParams();
         if (templateMode || templateOnly.checked) params.set("template","1");
+        if (f.elements.neofetchHost?.value.trim()) params.set("neofetchHost","1");
         for (const key of ["nodeId","cores","memory","disk"])
           params.set(key, f.elements[key].value);
         try {
@@ -374,6 +380,7 @@ const Normal = (() => {
       }, delay);
     }
     f.elements.nodeId.onchange = () => schedule();
+    if (f.elements.neofetchHost) f.elements.neofetchHost.onchange = () => schedule();
     for (const key of ["cores","memory","disk"])
       f.elements[key].oninput = () => schedule(300);
     schedule();
@@ -416,7 +423,12 @@ const Normal = (() => {
     box.innerHTML = `<div class="panel"><h3>${esc(d.image)} · ${esc(d.username)}</h3>${d.ipv4 ? `<p>Private IPv4 <code>${esc(d.ipv4)}</code></p>` : ""}<p>Start the VPS before changing its password.</p><form id="nPassword">${pwd()}${submit("Change password")}</form>
  ${
    admin
-     ? `<hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
+     ? `<hr><form id="nNeofetch">
+       <h3>VPS branding</h3>
+       ${d.neofetchPending ? '<p role="alert">Neofetch setup is incomplete. Check network access and available disk space, then apply the label again.</p>' : ""}
+       ${branding(d)}${submit("Apply Neofetch Host")}
+       <p class="small muted">Apply while the VPS is running. No restart needed.</p>
+     </form><hr><form id="nEdit"><h3>Resource limits</h3><p>Saving restarts a running container. Disk size can only increase.</p>${limits(d)}${startup(d.startup)}${renew(autoRenew)}${submit("Apply limits")}</form>
  <hr><form id="nOwner">${choice("userId", "Transfer ownership", options(users))}${submit("Transfer VPS")}</form>
  <hr><h3>Port forwarding</h3><p>Opens the node port on all interfaces of the chosen family. Upstream NAT and firewalls still apply.</p>
  ${d.ports.map((p, i) => `<p>${p.proto} · IPv${p.ipv6 ? 6 : 4} · ${p.host} → ${p.guest} ${btn("Remove", "drop" + i)}</p>`).join("")}
@@ -424,7 +436,7 @@ const Normal = (() => {
      : ""
  }</div>`;
     for (const op of admin
-      ? ["Password", "Edit", "Forward", "Owner"]
+      ? ["Password", "Edit", "Forward", "Owner", "Neofetch"]
       : ["Password"])
       bind($("#n" + op), async (b) => {
         if (
@@ -510,7 +522,7 @@ const Normal = (() => {
     showModal(`${heading(template ? "Edit LXD Template" : "Create LXD Template")}
       <form id="normalTemplate">
        <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Template name", template?.name || "", "text", "minlength=2 maxlength=63")}</div>
-      ${limits(spec)}${startup(spec.startup)}
+      ${limits(spec)}${startup(spec.startup)}${branding(spec)}
       <p id="osAvailability" role="status"></p>
       <div class="actions"><button class="btn primary" type="submit" id="saveNormal">Save Template</button>
       <button type="button" class="btn ghost" data-close>Cancel</button></div></form>`);
