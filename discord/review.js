@@ -29,18 +29,19 @@ module.exports=function({get,settings,linked,progress}){
     let route="/servers/"+s?.id,method="POST",body={},summary="";
     if(op==="create"){
       const t=a.image?{id:0,name:"Custom LXD",node_id:a.node||0,
-        lxd:JSON.stringify({image:a.image}),cores:1,memory:1024,disk_size:5}:
+        lxd:JSON.stringify({image:a.image,kind:a.kind}),cores:1,memory:1024,disk_size:a.kind==="vm"?20:5}:
         get("SELECT * FROM vm_templates WHERE id=?",a.template);
       check(t,"Template not found. See /admin templates.");
       check(/^[A-Za-z][A-Za-z0-9-]{0,61}[A-Za-z0-9]$/.test(a.name),"Use a valid 2–63 character hostname.");
       const spec=JSON.parse(t.lxd||"{}");
+      if(a.kind)check(t.lxd && (spec.kind==="vm")===(a.kind==="vm"),"Choose a matching Normal Node template.");
       const days=a.days??t.default_duration_days??0;
       const cores=a.cores??t.cores,memory=a.memory??t.memory,disk=a.disk??t.disk_size;
       body={name:a.name,userId:target.id,cores,memory,disk};
       if(t.lxd){
         route="/admin/servers/normal";
         check(!a.auto_renew||days>0,"Set a renewal duration.");
-        body={...body,swap:a.swap??spec.swap??0,startup:spec.startup||"restore",rate:a.rate??spec.rate??0,
+        body={...spec,...body,...(t.id?{poolTemplateId:t.id}:{}),swap:a.swap??spec.swap??0,startup:spec.startup||"restore",rate:a.rate??spec.rate??0,
           nodeId:a.node??(a.template?t.node_id:0)??0,image:spec.image,days,autoRenew:!!a.auto_renew};
       } else {
         check(!a.node&&!a.rate&&!a.auto_renew,"Proxmox uses the template's network and node.");

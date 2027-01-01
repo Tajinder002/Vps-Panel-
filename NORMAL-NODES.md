@@ -1,6 +1,6 @@
 # ALPM with Normal Nodes
 
-One ALPM server manages Proxmox VE and multiple Linux hosts. A Normal Node runs LXD system containers that share its kernel. Use the original Proxmox flow to deploy full KVM virtual machines.
+One ALPM server manages Proxmox VE and multiple Linux hosts. Normal Nodes can run LXD system containers and, after a successful boot test, [KVM virtual machines](normal/KVM.md).
 
 ## Install the panel
 
@@ -30,7 +30,7 @@ Choose **2. HTTPS reverse proxy on this host** for public Normal Node enrollment
 - Target Ubuntu 22.04/24.04 or Debian 12/13 with systemd, apt, curl, cgroup v2, a compatible Linux kernel and permission to run LXD. Prefer Ubuntu 24.04 for the first trial. Other providers may restrict snapd, bridges, quotas, kernel modules or cgroups.
 - The installer installs Python dependencies and, where needed, the LXD 5.21 snap. For a new loop pool the installer uses 80% of free space on /var, rounded down to whole GiB, reserving at least 5 GiB. Set ALPM_POOL_PERCENT in the generated command to an integer from 1 to 90. Existing pools remain unchanged.
 - The agent makes outbound WSS connections. No public host IPv4 or inbound management port is required. IPv6-only hosts need a reachable panel, package mirrors, snap store and image remotes over IPv6 or a working translation service. Port forwards use LXD TCP/UDP proxy devices listening on all host interfaces of the selected family and targeting container loopback. They do not bypass a provider firewall or upstream NAT. No public relay is included.
-- Images come from the host's ubuntu: and images: remotes for the local architecture. The agent refreshes every five minutes or every minute after an empty scan. The deployment form checks the latest node reports every 15 seconds and after node or resource changes. Only compatible catalog entries from eligible nodes appear. These can require downloading. Template-only mode skips capacity checks and disables creation. Distribution and version availability varies. Provider-specific or custom image aliases are not guaranteed.
+- The agent checks `ubuntu:` and `images:` for the local architecture. For KVM, agent v8 also checks local VM images and falls back to Canonical’s image server if `images:` has no VM results. [Troubleshoot an empty OS dropdown](normal/KVM.md#if-the-os-dropdown-is-empty). The agent refreshes every five minutes or every minute after an empty scan. The deployment form checks the latest node reports every 15 seconds and after node or resource changes. KVM can preview compatible images on a blocked node. Creation still requires an eligible node. These can require downloading. Template-only mode skips capacity checks and disables creation. Distribution and version availability varies. Provider-specific or custom image aliases are not guaranteed.
 - The panel keeps 720 recent samples per container in memory, approximately one hour at the normal five-second interval. Restarting the panel clears graph history. Host and guest terminals use an 80 × 24 PTY. Only containers created by this integration are managed. No import of arbitrary LXD containers or cross-host migrations.
 - After a disconnect, check the operation and host before retrying. A panel or network outage does not cancel an agent job. Other actions such as deletion still require manual verification if interrupted. Removing a panel node does not uninstall the host service. To stop it run `systemctl disable --now alpm-node` on that host.
 
@@ -81,7 +81,7 @@ lxc move "$name" --storage vpsquota &&
 
 ## Upgrading existing Normal Nodes
 
-Back up the panel and database, wait for operations to finish and update the panel first. On each host use **Nodes → View Details → New installation command** and run the generated command on that same host. It includes ALPM_REENROLL=1 and rotates the agent key. Old agents must be updated before deployment, limit edits or reinstall. Verify LXD storage and host disk separately in View Details.
+Back up the panel and database, wait for operations to finish and update the panel first. [Update the existing agent](normal/UPDATE.md) using **Copy agent update command**. Use **New installation command** for enrollment or intentional key rotation.
 
 If a previous installation created a 30 GiB pool, changing panel limits cannot grow it. Check the default profile with `lxc profile show default`, then inspect the named pool with `lxc storage show NAME` and `lxc storage info NAME`. Check available space on its backing filesystem, including room for host growth and snapshots. After backup, only for an LXD-managed loop pool, use [LXD's pool growth procedure](https://canonical.com/lxd/docs/v5.21/howto/storage_pools/#resize-a-storage-pool). Do not shrink a pool. Wait for updated stats before deploying.
 

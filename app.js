@@ -1082,6 +1082,10 @@ const xtermStaticOptions = {
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 
+app.use("/assets/spice", (req,res,next)=>{
+  if (!/^\/(src|thirdparty)\/[A-Za-z0-9_./-]+\.js$/.test(req.path) || req.path.includes("..")) return res.sendStatus(404);
+  next();
+}, express.static("/usr/share/spice-html5",{index:false,dotfiles:"deny"}));
 app.use("/assets", express.static(path.join(__dirname, "public", "assets"), {
   dotfiles: "deny",
   index: false,
@@ -3653,7 +3657,7 @@ app.get("/api/dashboard", requireAuth, async (req, res, next) => {
       if (downNodes.has(s.node_id) || !nodeMap.has(s.node_id)) return false;
       const lastProbe = serverOsProbeCache.get(s.id) || 0;
       if (nowProbe - lastProbe < 600000 && s.os_type) return false;
-      return !s.os_type || (s.type === "qemu" && (s.os_type === "linux" || !s.provision_mode));
+      return !s.lxd && (!s.os_type || (s.type === "qemu" && (s.os_type === "linux" || !s.provision_mode)));
     }).slice(0, 12);
     if (missingOs.length > 0) {
       await runWithConcurrency(missingOs, 6, async (s) => {
@@ -3738,7 +3742,7 @@ app.get("/api/servers/:id/config", requireAuth, async (req, res, next) => {
     let detectedOs = detectOsSlugFromConfig(config, s.name);
     const detectedMode = detectProvisionModeFromConfig(config, s.type);
     let nextLabel = s.os_label || "";
-    if (s.type === "qemu" && (!detectedOs || detectedOs === "linux" || !nextLabel)) {
+    if (!s.lxd && s.type === "qemu" && (!detectedOs || detectedOs === "linux" || !nextLabel)) {
       const agentOs = await probeQemuAgentOs(node, s.pve_node, s.vmid);
       if (agentOs.slug && (!detectedOs || detectedOs === "linux")) detectedOs = agentOs.slug;
       if (agentOs.label && !nextLabel) nextLabel = agentOs.label;

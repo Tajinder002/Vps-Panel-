@@ -2,6 +2,10 @@
  
 **Normal Node edition** · Start with [NORMAL-NODES.md](NORMAL-NODES.md) for installation, migration, testing and the LXD API. The upstream guide below covers the original Proxmox features.
 
+**Normal Node KVM** · [Set up agent v8, test virtualization and deploy Linux or ISO guests](normal/KVM.md).
+
+**Automatic Neofetch branding** · New Linux deployments on agent v6 or later install Neofetch if needed and show **VIP Host** for root. [Update an existing agent or customize the label](normal/UPDATE.md).
+
 
 <p align="center">
   <img src="https://img.shields.io/badge/ALPM-v3.0-orange?style=for-the-badge" alt="ALPM Version">
@@ -138,7 +142,7 @@ node -v && npm -v
 
 ### Step 3 — Clone the Repository
 ```bash
-git clone https://github.com/Tajinder002/Vps-Panel-.git
+git clone --branch fix/unified-lxd-templates https://github.com/Tajinder002/Vps-Panel-.git
 cd Vps-Panel- 
 ```
 

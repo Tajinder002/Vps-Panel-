@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node app.js",
     "setup": "node scripts/setup-env.js",
-    "test": "node scripts/test-install.js && node discord/test.js && node discord/services.test.js && node normal/test.js"
+    "test": "node scripts/test-install.js && node discord/test.js && node discord/services.test.js && node normal/vm.test.js && node normal/test.js"
   },
   "dependencies": {
     "@novnc/novnc": "^1.7.0",

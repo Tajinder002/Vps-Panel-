@@ -1883,6 +1883,7 @@ async function handleRootClick(e) {
       if (action === "reinstall-vps") return await reinstallModal(id);
       if (action === "edit-vps") return await openEditVps(id);
       if (action === "clone-vps") return await cloneModal(id);
+      if (action === "vm-tools") return await Kvm.tools(id);
       if (action === "console-vps") {
         if(state.servers?.some(x=>x.id===id&&x.lxd))return Normal.shell("server",id)
         return await consoleModal(id)
@@ -1906,7 +1907,19 @@ async function handleRootClick(e) {
       if (action === "renew-vps") return await renewVpsModal(id, act.dataset.name);
       if (action === "suspend-vps") return await suspendVps(id, act.dataset.name);
       if (action === "unsuspend-vps") return await unsuspendVps(id, act.dataset.name);
-      if (action === "create-template") return await templateModal();
+      if (action === "create-template") {
+        showModal(`<div class="modal-head"><h3>Create Template</h3><button class="close" data-close>×</button></div>
+          <div class="actions"><button type="button" class="btn primary" id="newLxdTemplate">Normal Node · LXC</button>
+          <button type="button" class="btn vm-primary" id="newKvmTemplate">Normal Node · KVM</button>
+          <button type="button" class="btn" id="newPveTemplate">Proxmox · LXC / QEMU</button></div>`);
+        // modalRoot is outside the page's delegated click handler.
+        $("#newKvmTemplate").onclick = () => Normal.templateModal(null,true).catch(e => toast(e.message, "error"));
+        $("#newLxdTemplate").onclick = () => Normal.templateModal().catch(e => toast(e.message, "error"));
+        $("#newPveTemplate").onclick = () => templateModal().catch(e => toast(e.message, "error"));
+        return;
+      }
+      if (action === "edit-lxd") return await Normal.templateModal(id);
+      if (action === "lxd-ips") return await Normal.poolModal(id);
       if (action === "edit-template") return await templateModal(id);
       if (action === "deploy-template") return await deployTemplateModal(id);
       if (action === "delete-template") return await deleteTemplate(id);
@@ -2209,7 +2222,7 @@ function getProvisionMode(s = {}, cfg = null) {
 }
 
 function renderProvisionBadge(s = {}, cfg = null) {
-  if(s.lxd)return '<span class="tag">LXD</span>';
+  if(s.lxd)return s.type==="qemu" ? '<span class="vm-badge">KVM</span>' : '<span class="vm-badge lxc">LXC</span>';
   if (s.type !== "qemu") return "";
   const mode = getProvisionMode(s, cfg);
   if (mode === "cloud-init") {
@@ -2323,7 +2336,7 @@ function serverCards(rows) {
           ${renderOsIcon(s)}
           <div class="server-head-info">
             <div class="server-name" data-action="server" data-id="${s.id}" style="cursor:pointer">${esc(s.name)}</div>
-            <div class="server-id"><span style="color:var(--text);font-weight:600">${typeLabel}</span> · VMID <b style="color:var(--text)">${s.vmid}</b> · ${renderCountryFlag(s.node_country, s.node_location)} ${esc(s.pve_node || s.node_name)} ${renderProvisionBadge(s)}</div>
+            <div class="server-id"><span style="color:var(--text);font-weight:600">${typeLabel}</span> · VMID <b style="color:var(--text)">${s.vmid}</b> · ${renderCountryFlag(s.node_country, s.node_location)} ${esc(s.lxd?s.node_name:(s.pve_node || s.node_name))} ${renderProvisionBadge(s)}</div>
           </div>
         </div>
         <span class="status" id="server-status-${s.id}"><i class="dot ${dotClass}"></i><span style="color:${statusColor};font-weight:600;text-transform:capitalize">${statusText}</span></span>
@@ -2344,7 +2357,7 @@ function serverCards(rows) {
       </div>
       <div class="actions" id="card-actions-${s.id}">
         <button class="btn primary small" data-action="server" data-id="${s.id}">Manage ${ico("arrowRight", "sm")}</button>
-        ${!isSuspended || state.user.role === "admin" ? `<button class="btn small" data-action="console-vps" data-id="${s.id}" title="Console & SSH access">${ico("monitor")} Console</button>` : ''}
+        ${s.lxd && s.type==="qemu" && !isSuspended ? `<a class="btn small vm-primary" target="_blank" rel="noopener" href="/assets/normal-vga.html?id=${s.id}">Display</a>` : !isSuspended || state.user.role === "admin" ? `<button class="btn small" data-action="console-vps" data-id="${s.id}" title="Console & SSH access">${ico("monitor")} Console</button>` : ''}
         ${!isSuspended ? (isRunning ? `<button class="btn small danger" data-action="power" data-id="${s.id}" data-power="stop">${ico("stop")} Stop</button><button class="btn small ghost" data-action="power" data-id="${s.id}" data-power="reboot">${ico("refresh")} Reboot</button>` : `<button class="btn small success" data-action="power" data-id="${s.id}" data-power="start">${ico("play")} Start</button>`) : ''}
         ${!isSuspended || state.user.role === "admin" ? `<button class="btn small ghost" data-action="edit-vps" data-id="${s.id}">${ico("edit")} Edit</button>` : ''}
       </div>
@@ -2443,6 +2456,8 @@ async function serversPage(c) {
   state.servers = d.servers;
   const suspendedCount = d.servers.filter(x => x.is_suspended).length;
   c.innerHTML = `<div class="page-head"><div><h1>Virtual servers</h1><p>All VPS instances assigned to ${state.user.role === "admin" ? "your platform" : "your account"}.</p></div><div style="display:flex;gap:8px">${state.user.role === "admin" ? `<button class="btn primary" data-page="create-vps">${ico("zap")} Create VPS</button>` : ''}<button class="btn ghost" data-action="refresh">${ico("refresh")} Refresh</button></div></div><div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px"><div style="display:flex;align-items:center;gap:10px;flex:1;min-width:180px"><input type="text" id="vpsSearchInput" value="${esc(state.vpsSearchQuery)}" placeholder="Search name, VMID, node…" style="background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 14px;color:var(--text);font-size:13px;width:100%"></div><div id="vpsFilterChips" style="display:flex;gap:6px;flex-wrap:wrap"><button class="preset-chip ${state.vpsFilterType === 'all' ? 'active' : ''}" data-vps-filter="all">All (${d.servers.length})</button><button class="preset-chip ${state.vpsFilterType === 'running' ? 'active' : ''}" data-vps-filter="running">${ico("statusDot", "sm", "color:var(--green)")} Running</button><button class="preset-chip ${state.vpsFilterType === 'stopped' ? 'active' : ''}" data-vps-filter="stopped">${ico("statusDot", "sm", "color:var(--red)")} Stopped</button><button class="preset-chip ${state.vpsFilterType === 'suspended' ? 'active' : ''}" data-vps-filter="suspended">${ico("lock", "sm", "color:#f59e0b")} Suspended (${suspendedCount})</button><button class="preset-chip ${state.vpsFilterType === 'expired' ? 'active' : ''}" data-vps-filter="expired">${ico("clock", "sm", "color:#ef4444")} Expired (${d.servers.filter(x => x.is_expired || (x.expires_at && new Date(x.expires_at).getTime() <= Date.now())).length})</button><button class="preset-chip ${state.vpsFilterType === 'qemu' ? 'active' : ''}" data-vps-filter="qemu">${ico("kvm", "sm")} KVM</button><button class="preset-chip ${state.vpsFilterType === 'lxc' ? 'active' : ''}" data-vps-filter="lxc">${ico("lxc", "sm")} LXC</button></div></div><div id="serverCardsContainer">${serverCards(filterServers(d.servers))}</div>`;
+  if (d.servers.some(x=>x.lxd)) c.querySelector(".page-head")?.insertAdjacentHTML("afterend",
+    `<div class="vm-group"><strong>Normal Nodes</strong><span class="vm-badge">${d.servers.filter(x=>x.lxd&&x.type==="qemu").length} KVM</span><span class="vm-badge lxc">${d.servers.filter(x=>x.lxd&&x.type==="lxc").length} LXC</span></div>`);
   const unresolvedServers = d.servers.filter(x => !x.status || x.status === "unknown");
   if (unresolvedServers.length > 0 && unresolvedServers.length <= 12) updateServerStatuses(unresolvedServers);
   setupVpsFilterEvents(d.servers);
@@ -2474,6 +2489,12 @@ async function vpsDashboardPage(c) {
   `;
   try {
     const isAdminUser = state.user?.role === "admin";
+    const vmAction=new URLSearchParams(location.search).get("vm");
+    if(s.lxd && s.type==="qemu" && vmAction && !state.vmActionSeen) {
+      state.vmActionSeen=true;
+      if(["edit","reinstall"].includes(vmAction))state.vpsTab=vmAction;
+      if(vmAction==="tools" && isAdminUser)Kvm.tools(id).catch(e=>toast(e.message,"error"));
+    }
     if (!isAdminUser && state.vpsTab === "config") state.vpsTab = "specs";
     if (state.vpsTab === "snapshots" || state.vpsTab === "backups") state.vpsTab = "specs";
     const [st, cfg, rrdData] = await Promise.all([
@@ -2541,6 +2562,7 @@ async function vpsDashboardPage(c) {
             </div>
           </div>
           <div class="vps-primary-actions actions" id="vpsHeaderActions">
+            ${s.lxd && s.type==="qemu" && !isSuspended ? Kvm.links(id,isAdminUser):""}
             ${!isSuspended || state.user.role === "admin" ? `<button class="btn primary" data-action="console-vps" data-id="${id}">${ico("monitor")} ${s.lxd?"Terminal":"Console &amp; SSH"}</button>` : ''}
             ${!isSuspended ? `<div class="vps-power-group">${isRunning ? `<button class="btn danger" data-action="power" data-id="${id}" data-power="stop">${ico("stop")} Stop</button><button class="btn ghost" data-action="power" data-id="${id}" data-power="shutdown">${ico("pause")} Shutdown</button><button class="btn ghost" data-action="power" data-id="${id}" data-power="reboot">${ico("refresh")} Reboot</button><button class="btn danger" data-action="power" data-id="${id}" data-power="reset">${ico("zap")} Reset</button>` : `<button class="btn success" data-action="power" data-id="${id}" data-power="start">${ico("play")} Start VPS</button>`}</div>` : ''}
             <button class="btn ghost" data-action="vps-refresh" data-id="${id}" title="Refresh live metrics">${ico("refresh")} Refresh</button>
@@ -2623,7 +2645,7 @@ function renderVpsTabContent(s, status, cData, rrd) {
   const primaryDiskKey = s.type === "lxc" ? "rootfs" : "scsi0";
   const blockscsi = status.blockstat?.[primaryDiskKey] || status.blockstat?.scsi0 || status.blockstat?.sata0 || status.blockstat?.virtio0 || {};
   let primaryDiskVal = s.type === "lxc" ? (cData.rootfs || "") : (cData.scsi0 || "");
-  if(s.lxd)return `<div class="spec-cards">${[['Compute',cData.cores+' cores',cData.memory+' MiB RAM',cData.swap+' MiB swap'],['Storage',cData.disk+' GiB',cData.image,cData.username],['Network',cData.rate?cData.rate+' Mbit/s':'Unlimited',s.node_name,'alpm-'+s.vmid]].map(([label,...values])=>'<div class="spec-box"><h4>'+label+'</h4>'+values.map(v=>'<p>'+esc(v)+'</p>').join('')+'</div>').join('')}</div>`;
+  if(s.lxd)return `<div class="spec-cards">${[['Compute',cData.cores+' cores',cData.memory+' MiB RAM',s.type==='qemu'?'KVM · UEFI':cData.swap+' MiB swap'],['Storage',cData.disk+' GiB',cData.image,cData.iso?'ISO installation':cData.username],['Network',cData.rate?cData.rate+' Mbit/s':'Unlimited',s.node_name,cData.ipv4||cData.network||'DHCP']].map(([label,...values])=>'<div class="spec-box"><h4>'+label+'</h4>'+values.map(v=>'<p>'+esc(v)+'</p>').join('')+'</div>').join('')}</div>`;
   return `<div class="spec-cards"><div class="spec-box"><h4>${ico("cpu")} Compute & Architecture</h4><div class="spec-row"><span class="k">CPU Cores</span><span class="v">${status.cpus || cData.cores || 1} vCPU Cores</span></div><div class="spec-row"><span class="k">CPU Sockets</span><span class="v">${cData.sockets || 1} Socket</span></div><div class="spec-row"><span class="k">CPU Type / Flags</span><span class="v">${esc(cData.cpu || "host / default")}</span></div><div class="spec-row"><span class="k">Machine Architecture</span><span class="v">${esc(cData.machine || status["running-machine"] || "pc-q35")}</span></div><div class="spec-row"><span class="k">QEMU Engine Version</span><span class="v">${esc(status["running-qemu"] || "11.0.0")}</span></div><div class="spec-row"><span class="k">NUMA Nodes</span><span class="v">${cData.numa ? "Enabled" : "Disabled"}</span></div><div class="spec-row"><span class="k">Process PID</span><span class="v">${status.pid || "—"}</span></div></div><div class="spec-box"><h4>${ico("ram")} Memory (RAM) Details</h4><div class="spec-row"><span class="k">Total Allocated RAM</span><span class="v">${formatBytes(status.maxmem || (cData.memory * 1024 * 1024))}</span></div><div class="spec-row"><span class="k">Currently Used RAM</span><span class="v">${formatBytes(status.mem)}</span></div><div class="spec-row"><span class="k">Free / Available RAM</span><span class="v">${formatBytes(status.freemem || Math.max(0, (status.maxmem || 0) - (status.mem || 0)))}</span></div><div class="spec-row"><span class="k">Memory Balloon</span><span class="v">${status.balloon ? formatBytes(status.balloon) : (cData.balloon ? formatBytes(cData.balloon * 1024 * 1024) : "Static")}</span></div><div class="spec-row"><span class="k">Host Footprint</span><span class="v">${formatBytes(status.memhost)}</span></div><div class="spec-row"><span class="k">Swap Out</span><span class="v">${status.ballooninfo?.mem_swapped_out ? formatBytes(status.ballooninfo.mem_swapped_out) : "0 B"}</span></div></div><div class="spec-box"><h4>${ico("backup")} Storage & Disks</h4><div class="spec-row"><span class="k">Boot Drive (${esc(primaryDiskKey)})</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:12px">${esc(primaryDiskVal || "—")}</span></div><div class="spec-row"><span class="k">Disk Controller</span><span class="v">${esc(cData.scsihw || "virtio-scsi-single")}</span></div><div class="spec-row"><span class="k">Boot Sequence</span><span class="v">${esc(cData.boot || "scsi0; net0")}</span></div><div class="spec-row"><span class="k">Total Provisioned Disk</span><span class="v">${status.maxdisk ? formatBytes(status.maxdisk) : "—"}</span></div><div class="spec-row"><span class="k">Total Disk Read</span><span class="v">${formatBytes(status.diskread)}</span></div><div class="spec-row"><span class="k">Total Disk Written</span><span class="v">${formatBytes(status.diskwrite)}</span></div><div class="spec-row"><span class="k">Read Operations (IOPS)</span><span class="v">${blockscsi.rd_operations ? blockscsi.rd_operations.toLocaleString() : "—"}</span></div><div class="spec-row"><span class="k">Write Operations (IOPS)</span><span class="v">${blockscsi.wr_operations ? blockscsi.wr_operations.toLocaleString() : "—"}</span></div></div><div class="spec-box"><h4>${ico("network")} Network & Identity</h4><div class="spec-row"><span class="k">Network Adapter (net0)</span><span class="v" style="font-family:'Space Grotesk',monospace;font-size:12px">${esc(cData.net0 || "—")}</span></div><div class="spec-row"><span class="k">Hardware MAC Address</span><span class="v" style="font-family:'Space Grotesk',monospace">${cData.net0 ? (cData.net0.match(/(?:virtio|hwaddr|macaddr)=([A-Fa-f0-9:]+)/)?.[1] || "—") : "—"}</span></div><div class="spec-row"><span class="k">Virtual Bridge</span><span class="v">${cData.net0 ? (cData.net0.match(/bridge=([^,]+)/)?.[1] || "—") : "—"}</span></div><div class="spec-row"><span class="k">Host Interface</span><span class="v">${Object.keys(status.nics || {}).join(", ") || `tap${s.vmid}i0`}</span></div><div class="spec-row"><span class="k">Total Received (RX)</span><span class="v" style="color:var(--blue)">${formatBytes(status.netin)}</span></div><div class="spec-row"><span class="k">Total Transmitted (TX)</span><span class="v" style="color:var(--text)">${formatBytes(status.netout)}</span></div><div class="spec-row"><span class="k">Proxmox PVE Node</span><span class="v">${esc(s.pve_node || s.node_name)}</span></div><div class="spec-row"><span class="k">SMBIOS UUID</span><span class="v" style="font-size:11px;font-family:'Space Grotesk',monospace">${esc(cData.smbios1 ? cData.smbios1.replace("uuid=", "") : "—")}</span></div></div></div>`;
 }
 
@@ -7031,8 +7053,8 @@ async function templatesPage(c) {
   try {
     const d = await api("/admin/templates");
     const templates = d.templates || [];
-    renderTemplatesList(c, templates.filter(t=>!t.lxd));
-    Normal.templates(c,templates.filter(t=>t.lxd));
+    renderTemplatesList(c, templates.map(t => t.lxd ? {...t, type: t.type==="qemu"?"kvm":"lxd"} : t));
+
   } catch (err) {
     c.innerHTML = `<div class="panel"><div class="empty">Error loading VM templates: ${esc(err.message)}<br><br><button class="btn ghost" data-action="refresh">${ico("refresh")} Try again</button></div></div>`;
     toast(err.message, "error");
@@ -7040,6 +7062,8 @@ async function templatesPage(c) {
 }
 
 function renderTemplatesList(c, templates) {
+  const vmCount = templates.filter(t=>t.type==="kvm").length;
+  const lxdCount = templates.filter(t => t.type === "lxd").length;
   const lxcCount = templates.filter(t => t.type === "lxc").length;
   const qemuCount = templates.filter(t => t.type === "qemu").length;
   const totalIps = templates.reduce((acc, t) => acc + (t.total_ips || 0), 0);
@@ -7049,9 +7073,8 @@ function renderTemplatesList(c, templates) {
   const filterType = state.templateFilterType || "all";
   const search = (state.templateSearchQuery || "").toLowerCase().trim();
 
-  let filtered = templates;
-  if (filterType === "lxc") filtered = filtered.filter(t => t.type === "lxc");
-  else if (filterType === "qemu") filtered = filtered.filter(t => t.type === "qemu");
+  function matchingTemplates(filterType, search) {
+  let filtered = filterType === "all" ? templates : templates.filter(t => t.type === filterType);
 
   if (search) {
     filtered = filtered.filter(t =>
@@ -7062,6 +7085,10 @@ function renderTemplatesList(c, templates) {
       (t.next_ip || "").toLowerCase().includes(search)
     );
   }
+
+  return filtered;
+  }
+  const filtered = matchingTemplates(filterType, search);
 
   const renderGridMarkup = (list, searchStr) => {
     if (list.length === 0) {
@@ -7078,11 +7105,12 @@ function renderTemplatesList(c, templates) {
     return `
       <div class="grid server-grid">
         ${list.map(t => {
-          const isLxc = t.type === "lxc";
-          const typeBadge = isLxc
-            ? `<span class="tag" style="background:rgba(56,189,248,0.12);color:#38bdf8;border:1px solid rgba(56,189,248,0.28)">${ico("lxc", "sm")} LXC Container</span>`
+          const isLxd = t.type === "lxd" || t.type === "kvm";
+          const isLxc = isLxd || t.type === "lxc";
+          const typeBadge = t.type==="kvm" ? '<span class="vm-badge">Normal Node · KVM</span>' : isLxc
+            ? `<span class="tag" style="background:rgba(56,189,248,0.12);color:#38bdf8;border:1px solid rgba(56,189,248,0.28)">${ico("lxc", "sm")} ${isLxd ? "Normal Node · LXC" : "LXC Container"}</span>`
             : `<span class="tag" style="background:var(--panel2);color:var(--text);border:1px solid var(--line-strong)">${ico("kvm", "sm")} QEMU VM</span>`;
-          const nodeBadge = `<span class="badge" style="background:var(--panel2);border:1px solid var(--line)">${ico("nodes", "sm")} ${esc(t.node_name || 'Node ' + t.node_id)}</span>`;
+          const nodeBadge = `<span class="badge" style="background:var(--panel2);border:1px solid var(--line)">${ico("nodes", "sm")} ${esc(t.node_name || (t.node_id ? 'Node ' + t.node_id : 'Automatic'))}</span>`;
           const availPct = t.total_ips > 0 ? Math.round((t.available_ips / t.total_ips) * 100) : 0;
           const usedPct = t.total_ips > 0 ? Math.round((t.used_ips / t.total_ips) * 100) : 0;
 
@@ -7100,11 +7128,13 @@ function renderTemplatesList(c, templates) {
               <p class="muted small" style="margin:0 0 14px;min-height:36px;line-height:1.45">${esc(t.description || 'Pre-configured virtual server template.')}</p>
 
               <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(120px, 1fr));gap:8px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;margin-bottom:14px;font-size:12px">
+                ${isLxd ? `<div>CPU <b>${t.cores} Core(s)</b></div><div>RAM <b>${formatBytes(t.memory * 1024 * 1024)}</b></div><div>Disk <b>${t.disk_size} GiB</b></div>` : `
                 <div><span class="muted">CPU:</span> <b>${t.cores} Core(s)</b> <span class="small muted">(${esc(t.cpu)})</span></div>
                 <div><span class="muted">RAM:</span> <b>${formatBytes(t.memory * 1024 * 1024)}</b></div>
                 <div><span class="muted">Disk:</span> <b>${t.disk_size} GB</b> <span class="small muted">(${esc(t.storage)})</span></div>
                 <div><span class="muted">Bridge:</span> <b>${esc(t.bridge)}</b></div>
                 <div><span class="muted">Gateway:</span> <b>${esc(t.gateway || 'None')}</b></div>
+                `}
                 <div style="grid-column:1/-1;display:flex;align-items:center;gap:6px;overflow:hidden">
                   <span class="muted">Source:</span>
                   ${(t.os_mode === 'custom' || t.template_source === 'custom') ? `
@@ -7117,11 +7147,10 @@ function renderTemplatesList(c, templates) {
                 </div>
               </div>
 
-              <!-- Dedicated IP Pool Widget -->
               <div style="background:rgba(255,255,255,0.025);border:1px solid var(--line);border-radius:var(--radius-sm);padding:12px 14px;margin-bottom:16px">
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px">
                   <div style="font-weight:700;font-size:12px;display:flex;align-items:center;gap:6px;color:var(--text)">
-                    <span style="color:var(--text)">${ico("network", "sm")}</span> Dedicated IP Pool
+                    <span style="color:var(--text)">${ico("network", "sm")}</span> ${isLxd ? "Private IPv4 Pool" : "Dedicated IP Pool"}
                   </div>
                   <div style="display:flex;gap:6px">
                     <span class="ip-badge-avail">${ico("check", "sm")} ${t.available_ips} Available</span>
@@ -7138,11 +7167,11 @@ function renderTemplatesList(c, templates) {
                   <span class="muted">Next auto-allocation:</span>
                   ${t.next_ip ? `
                     <span style="color:var(--text);font-weight:600;display:inline-flex;align-items:center;gap:4px">
-                      <code style="color:var(--text);background:var(--panel2);padding:2px 7px;border-radius:4px;border:1px solid var(--line-strong)">${esc(t.next_ip)}/${t.cidr || '24'}</code>
+                      <code style="color:var(--text);background:var(--panel2);padding:2px 7px;border-radius:4px;border:1px solid var(--line-strong)">${esc(t.next_ip)}${isLxd ? "" : "/" + esc(t.cidr || '24')}</code>
                     </span>
                   ` : `
                     <span style="color:#ef4444;font-weight:600;display:inline-flex;align-items:center;gap:4px">
-                      Pool Depleted
+                      ${isLxd && !t.total_ips ? "Automatic DHCP" : "Pool Depleted"}
                     </span>
                   `}
                 </div>
@@ -7150,12 +7179,16 @@ function renderTemplatesList(c, templates) {
 
               <!-- Action Buttons -->
               <div style="display:flex;gap:8px;align-items:center;margin-top:auto;flex-wrap:wrap">
+                ${isLxd ? `<a class="btn primary small" href="/admin/create-vps?normal=${Number(t.node_id)||0}&template=${Number(t.id)}">${ico("zap", "sm")} Deploy VPS</a>
+                <button class="btn small" data-action="lxd-ips" data-id="${t.id}">Manage IPs</button>
+                <button class="btn small" data-action="edit-lxd" data-id="${t.id}">Edit Specs</button>` : `
                 <button class="btn primary small" style="flex:1" data-action="deploy-template" data-id="${t.id}" ${t.available_ips === 0 ? 'title="Add IPs to pool first"' : ''}>
                   ${ico("zap", "sm")} Deploy VPS
                 </button>
                 <button class="btn small" data-action="edit-template" data-id="${t.id}">
                   ${ico("edit", "sm")} Manage IPs & Specs
                 </button>
+                `}
                 <button class="btn small ghost danger" data-action="delete-template" data-id="${t.id}" data-name="${esc(t.name)}" title="Delete Template">
                   ${ico("trash", "sm")}
                 </button>
@@ -7171,7 +7204,7 @@ function renderTemplatesList(c, templates) {
     <div class="page-head">
       <div>
         <h1>${ico("layers")} VM Templates Management</h1>
-        <p>Create, configure, and manage standardized LXC and QEMU virtual machine configurations with real-time Proxmox resources and dedicated IP pools.</p>
+        <p>Manage Normal Node (LXD) and Proxmox (LXC and QEMU) templates.</p>
       </div>
       <div style="display:flex;gap:8px">
         <button class="btn primary" data-action="create-template">${ico("plus")} Create Template</button>
@@ -7179,11 +7212,16 @@ function renderTemplatesList(c, templates) {
       </div>
     </div>
 
-    <div class="grid stats" style="margin-bottom:20px">
+    <div class="grid stats" style="margin-bottom:20px;grid-template-columns:repeat(auto-fit,minmax(175px,1fr))">
       <div class="stat">
         <div class="stat-top">Total Templates <span class="stat-icon" style="color:var(--accent)">${ico("layers")}</span></div>
         <div class="stat-value">${templates.length}</div>
         <div class="small muted" style="margin-top:4px">Standard configurations</div>
+      </div>
+      <div class="stat">
+        <div class="stat-top">Normal Nodes <span class="stat-icon">${ico("lxc")}</span></div>
+        <div class="stat-value">${lxdCount+vmCount}</div>
+        <div class="small muted">${lxdCount} LXC · ${vmCount} KVM</div>
       </div>
       <div class="stat">
         <div class="stat-top">LXC Containers <span class="stat-icon" style="color:var(--blue)">${ico("lxc")}</span></div>
@@ -7196,7 +7234,7 @@ function renderTemplatesList(c, templates) {
         <div class="small muted" style="margin-top:4px">Full KVM virtualization</div>
       </div>
       <div class="stat">
-        <div class="stat-top">Dedicated IP Pools <span class="stat-icon" style="color:var(--green)">${ico("network")}</span></div>
+        <div class="stat-top">IP Pools <span class="stat-icon" style="color:var(--green)">${ico("network")}</span></div>
         <div class="stat-value" style="font-size:22px;display:flex;gap:10px;align-items:baseline">
           <span style="color:var(--green)">${availIps} <span class="small" style="font-size:12px;color:var(--muted)">Avail</span></span>
           <span style="color:var(--amber)">${usedIps} <span class="small" style="font-size:12px;color:var(--muted)">Used</span></span>
@@ -7212,6 +7250,8 @@ function renderTemplatesList(c, templates) {
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap" id="templateFilterChips">
         <button class="preset-chip ${filterType === 'all' ? 'active' : ''}" data-tmpl-filter="all">All (${templates.length})</button>
+        <button class="preset-chip ${filterType === 'kvm' ? 'active' : ''}" data-tmpl-filter="kvm">${ico("kvm", "sm")} Normal Node · KVM (${vmCount})</button>
+        <button class="preset-chip ${filterType === 'lxd'  ? 'active' : ''}" data-tmpl-filter="lxd">${ico("lxc", "sm")} Normal Node · LXC (${lxdCount})</button>
         <button class="preset-chip ${filterType === 'lxc' ? 'active' : ''}" data-tmpl-filter="lxc">${ico("lxc", "sm")} LXC Containers (${lxcCount})</button>
         <button class="preset-chip ${filterType === 'qemu' ? 'active' : ''}" data-tmpl-filter="qemu">${ico("kvm", "sm")} QEMU Virtual Machines (${qemuCount})</button>
       </div>
@@ -7229,18 +7269,8 @@ function renderTemplatesList(c, templates) {
       if (!gridWrap) return;
       const ft = state.templateFilterType || "all";
       const q = (state.templateSearchQuery || "").toLowerCase().trim();
-      let list = templates;
-      if (ft === "lxc") list = list.filter(t => t.type === "lxc");
-      else if (ft === "qemu") list = list.filter(t => t.type === "qemu");
-      if (q) {
-        list = list.filter(t =>
-          (t.name || "").toLowerCase().includes(q) ||
-          (t.description || "").toLowerCase().includes(q) ||
-          (t.template_source || "").toLowerCase().includes(q) ||
-          (t.node_name || "").toLowerCase().includes(q) ||
-          (t.next_ip || "").toLowerCase().includes(q)
-        );
-      }
+      const list = matchingTemplates(ft, q);
+
       gridWrap.innerHTML = renderGridMarkup(list, q);
     };
   }
@@ -8615,8 +8645,8 @@ async function deployTemplateModal(templateId) {
 async function deleteTemplate(id) {
   const confirmed = await modalConfirm({
     title: "Delete VM Template",
-    message: "Are you sure you want to permanently delete this VM template and its dedicated IP pool?",
-    details: "This will remove the template configuration and its IP pool from the panel database. Any existing virtual servers in Proxmox will NOT be destroyed.",
+    message: "Are you sure you want to permanently delete this VM template and any associated IP pool?",
+    details: "This will remove the template configuration and its IP pool from the panel database. Existing servers will keep running.",
     type: "danger",
     confirmText: "Delete Template"
   });
@@ -8630,7 +8660,6 @@ async function deleteTemplate(id) {
     toast(err.message, "error");
   }
 }
-
 
 async function assignPage(c) {
   const [u, n, d] = await Promise.all([api("/admin/users"), api("/admin/nodes"), api("/dashboard")]);
