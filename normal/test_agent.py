@@ -9,18 +9,24 @@ import agent
 class AgentTest(unittest.TestCase):
     def test_panel_snapshot(self):
         with patch.object(agent, "managed"), patch.object(agent, "lxc") as lxc:
-            agent.operation("snapshot", dict(vmid=101, label="weekly"))
-            lxc.assert_called_once_with("snapshot", "alpm-101", "panel-weekly", timeout=300)
+            agent.operation("snapshot", dict(vmid=101, label="weekly", image=self.data["image"]))
+            self.assertEqual(lxc.call_args_list[0].args, ("config","set","alpm-101","user.alpm.image",self.data["image"]))
+            lxc.assert_called_with("snapshot", "alpm-101", "panel-weekly", timeout=300)
             with self.assertRaises(ValueError):
                 agent.operation("restore", dict(vmid=101, label="../invalid"))
             with patch.object(agent, "read", return_value=[{"status":"Running"}]):
                 with self.assertRaises(ValueError):
                     agent.operation("restore", dict(vmid=101, label="weekly"))
-            with patch.object(agent, "read", return_value=[{"status":"Stopped"}]):
-                agent.operation("restore", dict(vmid=101, label="weekly"))
-                self.assertEqual(lxc.call_args_list[-3].args[0], "snapshot")
-                self.assertEqual(lxc.call_args_list[-1].args, ("delete", "alpm-101/"+lxc.call_args_list[-3].args[2]))
-                self.assertEqual(lxc.call_args_list[-2].args, ("restore","alpm-101","panel-weekly"))
+            with patch.object(agent, "read", side_effect=[
+                [{"status":"Stopped"}], {"devices":{}, "config":{}}, {"config":{}}
+            ]):
+                restored = agent.operation("restore", dict(vmid=101, label="weekly"))
+                self.assertEqual(restored, {"image":"local:unknown"})
+                backup, restore, edit, cleanup = lxc.call_args_list[-4:]
+                self.assertEqual(backup.args[0], "snapshot")
+                self.assertEqual(restore.args, ("restore","alpm-101","panel-weekly"))
+                self.assertEqual(edit.args, ("config","edit","alpm-101"))
+                self.assertEqual(cleanup.args, ("delete", "alpm-101/"+backup.args[2]))
 
     def setUp(self):
         self.data = dict(
@@ -203,11 +209,12 @@ class AgentTest(unittest.TestCase):
 
     def test_failed_restore_keeps_recovery(self):
         with patch.object(agent, "managed"), patch.object(agent, "read", return_value=[{"status":"Stopped"}]), patch.object(
-            agent, "lxc", side_effect=[None,RuntimeError("failure")]
+            agent, "lxc", side_effect=[None,RuntimeError("failure"),RuntimeError("rollback failed")]
         ) as cli:
-            with self.assertRaisesRegex(RuntimeError,"Recovery snapshot"):
+            with self.assertRaisesRegex(RuntimeError,"Recovery needed: alpm-101/recovery-"):
                 agent.operation("restore", dict(vmid=101,label="weekly"))
-            self.assertEqual(cli.call_count,2)
+            self.assertEqual(cli.call_count,3)
+            self.assertEqual(cli.call_args.args,("restore","alpm-101",cli.call_args_list[0].args[2]))
 
     def test_stopped_password(self):
         with patch.object(agent, "managed"), patch.object(agent,"read",return_value=[{"status":"Stopped"}]), patch.object(agent,"credentials") as change:

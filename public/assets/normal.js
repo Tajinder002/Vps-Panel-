@@ -218,6 +218,7 @@ const Normal = (() => {
     const box = $("#normalStats");
     async function update() {
       if (!box.isConnected) return;
+      if (document.hidden) return setTimeout(update,6000);
       try {
         const current=version;
         const a = await api("/admin/nodes/" + n.id + "/details"),
@@ -259,6 +260,59 @@ const Normal = (() => {
     const params = new URLSearchParams({type, id});
     window.open("/assets/normal-terminal.html?" + params, "_blank", "noopener");
   }
+  const rack = `<svg aria-hidden="true" viewBox="0 0 136 100" width="122" height="90" fill="none">
+    <g stroke="#5edec3" opacity=".19"><path d="m0 61 65 35 70-37M0 74l48 26m40 0 47-26M22 40l99 54M11 95l99-54"/></g>
+    ${[30,15,0].map(y=>`<g transform="translate(0 ${y})" stroke="#5cb7b5" stroke-linejoin="round">
+    <path d="M23 28 68 5l45 23v11L68 62 23 39Z" fill="#143035"/>
+    <path d="M68 51 23 28 68 5l45 23Z" fill="#254c53"/><path d="M68 51v11l45-23V28Z" fill="#0b2329"/>
+    <path d="m30 37 3 1.5m4 2 3 1.5" stroke="#78f9cd" stroke-width="2.6" stroke-linecap="round"/>
+    <path d="m78 51 26-13" stroke="#468584" stroke-width="2"/></g>`).join("")}
+    <path d="M55 28 68 21l13 7-13 7Z" fill="#5edec3" stroke="#a7ffe5"/></svg>`;
+  function summary(actions) {
+    return `<aside class="deploy-summary"><div class="deploy-hero"><div><small>DEPLOYMENT</small><h3>Summary</h3></div>${rack}</div>
+      <dl>${[["name","Hostname"],["nodeId","Node"],["image","OS image"],["cores","CPU"],["memory","Memory"],["disk","Storage"],["userId","Owner"]].map(([key,label])=>
+        `<div><dt>${label}</dt><dd data-summary="${key}">—</dd></div>`).join("")}</dl>
+      <div class="deploy-actions">${actions}</div></aside>`;
+  }
+  function bindSummary(f) {
+    const items = f.querySelectorAll("[data-summary]");
+    function refresh() {
+      for (const item of items) {
+        const key = item.dataset.summary;
+        const el = f.elements[key] || (key === "image" && f.elements.templateId);
+        const value = el?.value?.trim();
+        const unit = {cores:" vCPU", memory:" MiB", disk:" GiB"}[key] || "";
+        item.textContent = !value ? "—" : key === "memory" && value % 1024 === 0 ?
+          value/1024 + " GiB" : (el.selectedOptions?.[0]?.text || value) + unit;
+        item.parentElement.hidden = key === "userId" && !!f.querySelector("#templateOnly")?.checked;
+      }
+    }
+    f.addEventListener("click",refresh);
+    f.addEventListener("input",refresh);
+    f.addEventListener("change",refresh);
+    refresh();
+    return refresh;
+  }
+  function styleProxmox(f) {
+    f.classList.add("deploy-layout");
+    const fields = document.createElement("div");
+    fields.className = "deploy-fields";
+    const actions = f.querySelector("#createSubmitBtn").parentElement;
+    const notice = f.querySelector("#createProgressNotice");
+    fields.append(...f.children);
+    f.append(fields);
+    f.insertAdjacentHTML("beforeend",summary(""));
+    f.querySelector(".deploy-actions").append(actions,notice);
+    const titles = ["Container image","Node & ownership","Compute","Storage","Network","DNS","Root access","Security","Plan duration","Startup"];
+    fields.querySelectorAll(":scope > .panel").forEach((panel,i)=>{
+      const h = panel.querySelector("h3");
+      if (!h) return;
+      const label = titles[i] || h.textContent.replace(/^\d+\.\s*/,"");
+      h.textContent = label;
+      h.dataset.step = String(i+1).padStart(2,"0");
+    });
+    bindSummary(f);
+  }
   async function deploy(c, pve, target) {
     const nodes = (await api("/admin/nodes")).nodes.filter((n) => n.enabled);
     if (!nodes.some((n) => n.kind === "normal")) return pve(c, target);
@@ -266,12 +320,15 @@ const Normal = (() => {
     const mode = query.get("normal");
     const hasPve = nodes.some((n) => n.kind !== "normal");
     c.innerHTML =
-      '<div class="actions" style="margin-bottom:18px">' +
+      '<div class="deploy-switch">' +
       (hasPve
         ? '<a class="btn ghost" href="/admin/create-vps">Proxmox VE</a>'
         : "") +
       '<a class="btn ghost" href="/admin/create-vps?normal=0">Normal Node · LXD</a></div><div id="deployPanel"></div>';
     const box = $("#deployPanel");
+    box.previousElementSibling.querySelectorAll("a").forEach(link=>{
+      link.classList.toggle("current",Boolean(link.search) === (!hasPve || mode !== null));
+    });
     if (hasPve && mode === null) return pve(box, target);
     const d = await api("/admin/servers/normal");
     const template = d.templates.find(
@@ -279,20 +336,78 @@ const Normal = (() => {
     );
     const spec = template ? JSON.parse(template.lxd) : {};
     const sel = template?.node_id || Number(mode);
-    box.innerHTML = `<section class="panel"><h2>Deploy Linux container</h2><p>Automatic placement uses available capacity on nodes with the selected image.</p><form id="normalDeploy">
- <div class="form-grid">${choice("nodeId", "Normal Node", opt(0, "Automatic") + d.nodes.map((n) => opt(n.id, n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"), n.id === sel)).join(""))}${choice("image", "Operating system", "")}${field("name", "Hostname or template name", "", "text", "minlength=2 maxlength=63")}${choice("userId", "Panel owner", options(d.users))}</div>
- ${limits(spec)}${startup(spec.startup)}<div class="form-grid">${field("username", "Linux username", "root")}${pwd()}${field("days", "Duration in days · 0 for lifetime", 0, "number", "min=0")}<div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
- ${renew(false)}<label><input type="checkbox" id="templateOnly" style="width:auto"> Template only · ignore current capacity</label><p id="osAvailability" role="status"></p><div class="actions">${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save specs as template</button></div><p class="small muted">Templates save the image, resources and startup policy. Edit or deploy saved specs from Templates.</p></form></section>`;
+    const heading = (step,title) => `<h3 data-step="${step}">${title}</h3>`;
+    box.innerHTML = `<div class="deploy-title"><div><h1>Deploy Linux container</h1>
+      <p>Choose a node and OS, then set the resources for this VPS.</p></div>
+      <a class="btn ghost" href="/admin/templates">Templates ↗</a></div>
+      <form id="normalDeploy" class="deploy-layout">
+        <div class="deploy-fields">
+          <section>${heading("01","Placement & identity")}
+            <div class="form-grid">
+            ${choice("nodeId","Normal Node",opt(0,"Automatic placement") + d.nodes.map(n=>opt(n.id,n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"),n.id===sel)).join(""))}
+            ${choice("image","Operating system","")}
+            ${field("name","Hostname","","text",'placeholder="web-01" minlength="2" maxlength="63" pattern="[a-zA-Z][a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9]"')}
+            ${choice("userId","Panel owner",options(d.users))}
+            </div>
+            <p id="osAvailability" role="status"></p>
+          </section>
+          <section>${heading("02","Compute & storage")}
+            <div class="deploy-presets" aria-label="Resource presets">
+              ${[[1,1024,5],[2,4096,20],[2,8192,40]].map(([cpu,ram,disk])=>`<button type="button" data-spec="${cpu},${ram},${disk}"><strong>${ram/1024} GiB</strong><span>${cpu} vCPU · ${disk} GiB disk</span></button>`).join("")}
+            </div>
+            ${limits(spec)}
+            <p class="deploy-hint">Set the network limit to 0 for unlimited bandwidth.</p>
+          </section>
+          <section>${heading("03","Startup & access")}${startup(spec.startup)}
+          <div id="deployAccess">
+            <div class="form-grid">${field("username","Linux username","root")}${pwd()}</div>
+            <p class="deploy-hint">Use a password of 10–128 characters without colons.</p>
+            <div class="form-grid">${field("days","Duration in days · 0 for lifetime",0,"number","min=0 max=36500")}
+            <div class="field"><label>Or set expiry date</label><input name="expiresAt" type="datetime-local"></div></div>
+            ${renew(false)}
+          </div></section>
+        </div>
+        ${summary(`<label class="deploy-check"><input type="checkbox" id="templateOnly"> Template only</label>
+          <p id="templateHelp" class="deploy-hint" hidden>Skip capacity checks and save the configuration without credentials.</p>
+          ${submit("Create VPS")}<button class="btn ghost" type="submit" formnovalidate id="saveNormal">Save as template</button>`)}
+      </form>`;
     const f = $("#normalDeploy");
     const image = f.elements.image;
     const status = f.querySelector("#osAvailability");
     const create = f.querySelector("button[type=submit]");
     const save = f.querySelector("#saveNormal");
     const templateOnly = f.querySelector("#templateOnly");
-    templateOnly.onchange = () => schedule();
+    for (const label of f.querySelectorAll(".field > label")) {
+      const input = label.nextElementSibling;
+      if (!input?.name) continue;
+      input.id = "deploy-" + input.name;
+      label.htmlFor = input.id;
+    }
+    const refresh = bindSummary(f);
+    const presets = f.querySelectorAll("[data-spec]");
+    function syncPresets() {
+      const spec = ["cores","memory","disk"].map(key=>f.elements[key].value).join(",");
+      for (const btn of presets) btn.setAttribute("aria-pressed",String(btn.dataset.spec === spec));
+    }
+    for (const btn of presets) btn.onclick = () => {
+      const values = btn.dataset.spec.split(",");
+      ["cores","memory","disk"].forEach((key,i)=>f.elements[key].value=values[i]);
+      schedule();
+    };
+    templateOnly.onchange = () => {
+      f.querySelector("#deployAccess").hidden = templateOnly.checked;
+      f.querySelector("#templateHelp").hidden = !templateOnly.checked;
+      f.elements.userId.closest(".field").hidden = templateOnly.checked;
+      create.hidden = templateOnly.checked;
+      save.classList.toggle("primary",templateOnly.checked);
+      save.classList.toggle("ghost",!templateOnly.checked);
+      schedule();
+    };
     let version = 0, timer, submitting = false, preferred = spec.image || "";
     image.onchange = () => { preferred = image.value; buttons(); };
     function buttons() {
+      refresh();
+      syncPresets();
       create.disabled = templateOnly.checked || submitting || !image.value || image.disabled;
       save.disabled = submitting || !image.value || image.disabled;
     }
@@ -301,12 +416,14 @@ const Normal = (() => {
       const ticket = ++version;
       if (!f.isConnected || submitting) return;
       if (delay !== 15000) {
+        status.textContent = "";
         image.disabled = true;
         image.innerHTML = opt("", "Checking availability…");
         buttons();
       }
       timer = setTimeout(async () => {
         if (!f.isConnected || submitting) return;
+        if (document.hidden && delay === 15000) return schedule(15000);
         const params = new URLSearchParams();
         if (templateOnly.checked) params.set("template","1");
         for (const key of ["nodeId","cores","memory","disk"])
@@ -338,6 +455,11 @@ const Normal = (() => {
     schedule();
     bind(f, async (b, button) => {
       if (submitting || !image.value || image.disabled || (templateOnly.checked && button !== save)) return;
+      if (button === save) {
+        for (const key of ["name","cores","memory","disk","swap","rate"])
+          if (!f.elements[key].reportValidity()) return;
+        for (const key of ["userId","username","password","days","expiresAt","autoRenew"]) delete b[key];
+      }
       submitting = true;
       clearTimeout(timer);
       ++version;
@@ -439,5 +561,5 @@ const Normal = (() => {
           }
       };
   }
-  return { add, edit, details, deploy, shell, manage, templates };
+  return { add, edit, details, deploy, shell, manage, templates, styleProxmox };
 })();

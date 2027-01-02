@@ -1006,7 +1006,7 @@ app.use((req, res, next) => {
   const forbiddenNamesRegex = /^\/(\.env|\.git|\.github|\.vscode|\.idea|data|services|scratch|node_modules|panel\.db|vps\.db|sessions\.sqlite|package\.json|package-lock\.json|app\.js|backup1\.zip|Proxmox Panel\.zip)(\/.*)?$/i;
 
   // Explicit allowed public static assets:
-  const isXtermAsset = /^\/(xterm|xterm-addon-fit)\/(css|lib)\/[a-zA-Z0-9_\-.]+\.(css|js|map)$/i.test(normalized);
+  const isXtermAsset = /^\/(xterm|xterm-addon-fit|xterm-addon-webgl)\/(css|lib)\/[a-zA-Z0-9_\-.]+\.(css|js|map)$/i.test(normalized);
   const isNovncAsset = /^\/novnc\/(core|vendor)\/[a-zA-Z0-9_\-./]+\.(js|mjs|css|map)$/i.test(normalized) && !normalized.includes("..");
   const isPublicAsset = /^\/assets\/[a-zA-Z0-9_\-./]+\.(css|js|map|png|svg|ico)$/i.test(normalized) && !normalized.includes("..");
   const isAllowedUpload = /^\/uploads\/(avatars\/|backgrounds\/)?[a-zA-Z0-9_\-.]+\.(png|jpg|jpeg|gif|webp|svg|ico|mp4|webm)$/i.test(normalized);
@@ -1039,7 +1039,7 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://ajax.cloudflare.com", "https://static.cloudflareinsights.com"],
+      scriptSrc: ["'self'", "'wasm-unsafe-eval'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://ajax.cloudflare.com", "https://static.cloudflareinsights.com"],
       scriptSrcAttr: ["'unsafe-inline'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdn.jsdelivr.net"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
@@ -1072,13 +1072,7 @@ app.use("/uploads", express.static(UPLOADS_DIR, {
     res.setHeader("Cache-Control", "public, max-age=86400");
   }
 }));
-const xtermStaticOptions = {
-  setHeaders: (res) => {
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate, max-age=0");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Expires", "0");
-  }
-};
+const xtermStaticOptions = { maxAge: "1h", setHeaders: res => res.setHeader("X-Content-Type-Options","nosniff") };
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 
@@ -1108,6 +1102,7 @@ app.use("/assets", express.static(path.join(__dirname, "public", "assets"), {
 }));
 app.use("/xterm/css", express.static(path.join(__dirname, "node_modules", "@xterm", "xterm", "css"), xtermStaticOptions));
 app.use("/xterm/lib", express.static(path.join(__dirname, "node_modules", "@xterm", "xterm", "lib"), xtermStaticOptions));
+app.use("/xterm-addon-webgl/lib", express.static(path.join(__dirname, "node_modules", "@xterm", "addon-webgl", "lib"), xtermStaticOptions));
 app.use("/xterm-addon-fit/lib", express.static(path.join(__dirname, "node_modules", "@xterm", "addon-fit", "lib"), xtermStaticOptions));
 app.use("/novnc/core", express.static(path.join(__dirname, "node_modules", "@novnc", "novnc", "core"), xtermStaticOptions));
 app.use("/novnc/vendor", express.static(path.join(__dirname, "node_modules", "@novnc", "novnc", "vendor"), xtermStaticOptions));

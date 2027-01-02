@@ -1,0 +1,72 @@
+/* Scoped to the two Linux container deployment forms. */
+#content:has(.deploy-layout){container:deploy / inline-size}
+.deploy-switch,.deploy-title,.deploy-presets,.deploy-check,.deploy-hero,.deploy-summary dl>div{display:flex;align-items:center}
+.deploy-switch{gap:5px;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:4px;width:fit-content;margin-bottom:22px}
+.deploy-switch .btn{font-size:12px;border:none;background:transparent;color:var(--text-dim)}
+.deploy-switch .current{background:var(--accent-soft);color:var(--text);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.deploy-title{justify-content:space-between;gap:14px;margin:0 0 22px;flex-wrap:wrap}
+.deploy-title h1{font-size:clamp(22px,3vw,29px);letter-spacing:-.9px;margin:0 0 5px}
+.deploy-title p,.deploy-hint,#osAvailability{color:var(--text-dim);font-size:13px;line-height:1.55;margin:0}
+.deploy-layout,#createVpsForm.deploy-layout{--mint:#6ee4c4;display:grid!important;grid-template-columns:minmax(0,1fr) minmax(264px,28%);align-items:start;gap:22px!important;max-width:1280px!important}
+.convoy-light .deploy-layout{--mint:#086655}
+.deploy-fields,.deploy-actions{display:grid;min-width:0;gap:16px;grid-template-columns:minmax(0,1fr)}
+.deploy-fields>section,.deploy-fields>.panel,.deploy-summary{border:1px solid var(--line-strong);border-radius:15px;background:var(--panel);padding:22px;margin:0;box-shadow:0 4px 18px #00000009;min-width:0}
+.deploy-layout h3[data-step]{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600;letter-spacing:-.3px;color:var(--text);margin:0 0 19px}
+.deploy-layout .panel-title h3[data-step]{margin-bottom:0}
+.deploy-layout h3[data-step]::before{content:attr(data-step);display:inline-grid;place-content:center;font:600 12px ui-monospace,monospace;letter-spacing:0;width:30px;height:28px;border-radius:7px;color:var(--mint);background:color-mix(in srgb,var(--mint) 10%,transparent)}
+.deploy-layout .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:0}
+.deploy-layout .field,.deploy-layout .grid>*{min-width:0;margin:0}
+.deploy-layout .field>label{display:block;color:var(--text-dim);font-size:12px;font-weight:500;margin-bottom:7px}
+.deploy-layout :is(input:not([type=checkbox],[type=radio]),select){width:100%;min-width:0;max-width:100%;height:43px;line-height:1.3;padding:0 12px;border-radius:9px;border:1px solid var(--line-strong);background-color:var(--bg);color:var(--text);font-size:13px;text-overflow:ellipsis}
+.deploy-layout select{padding-right:30px}
+.deploy-layout :is(select,input):focus{border-color:var(--mint);box-shadow:0 0 0 3px color-mix(in srgb,var(--mint) 14%,transparent);outline:none}
+.deploy-layout [hidden]{display:none!important}
+.deploy-presets{gap:10px;margin:0 0 20px}
+.deploy-presets button{cursor:pointer;text-align:left;flex:1;min-width:0;display:grid;gap:6px;border:1px solid var(--line-strong);background:var(--panel2);padding:13px;border-radius:10px;color:var(--text)}
+.deploy-presets button strong{font-size:16px}.deploy-presets button span{color:var(--text-dim);font-size:12px;line-height:1.5}
+.deploy-presets button:hover,.deploy-presets [aria-pressed=true],#createVpsForm.deploy-layout #selectTypeLxc{border-color:var(--mint)!important;background:color-mix(in srgb,var(--mint) 7%,transparent)!important}
+.deploy-layout .deploy-hint{margin-top:9px;font-size:12px}
+#osAvailability:not(:empty){margin-top:14px;color:var(--amber);overflow-wrap:anywhere}
+.convoy-light #osAvailability{color:#914600}
+#deployAccess .form-grid{margin-top:16px}
+#deployAccess label:has(input[type=checkbox]),.deploy-check{font-size:13px;cursor:pointer;color:var(--text-dim);gap:9px}
+.deploy-layout input[type=checkbox]{accent-color:var(--mint);width:15px;height:15px;margin:0 4px 0 0;vertical-align:middle}
+.deploy-summary{position:sticky;top:82px;padding:0;overflow:hidden}
+.deploy-hero{justify-content:space-between;padding:14px 6px 14px 20px;border-bottom:1px solid var(--line);background:radial-gradient(ellipse at 90% 65%,#1acba522,transparent 70%),var(--panel2)}
+.deploy-hero small{color:var(--mint);font-size:10px;font-weight:700;letter-spacing:1.4px}
+.deploy-hero h3{font-size:20px;letter-spacing:-.6px;margin:4px 0 0}
+.deploy-hero svg{max-width:48%;height:auto}
+.deploy-summary dl{padding:7px 20px;margin:0}
+.deploy-summary dl>div{gap:12px;justify-content:space-between;font-size:12px;padding:12px 0;line-height:1.5}
+.deploy-summary dl>div+div{border-top:1px solid var(--line)}
+.deploy-summary dt{color:var(--text-dim);white-space:nowrap}
+.deploy-summary dd{text-align:right;overflow-wrap:anywhere;font-weight:600;margin:0;font-variant-numeric:tabular-nums}
+.deploy-actions{padding:17px 20px 20px;border-top:1px solid var(--line);gap:10px}
+.deploy-actions>div{flex-wrap:wrap}.deploy-actions .btn{white-space:normal;width:100%;min-height:42px;justify-content:center;font-size:13px;padding:10px!important}
+.deploy-actions .btn.primary{background:var(--mint);color:#0c221d;border:none}
+.convoy-light .deploy-actions .btn.primary{color:white}
+.deploy-actions .btn:disabled{opacity:.48;cursor:not-allowed}
+.deploy-actions .deploy-hint{margin:0 0 6px}
+#normalDeploy .deploy-fields>section:nth-child(2) .form-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+#normalDeploy .deploy-fields>section:nth-child(2) .field{grid-column:span 2}
+#normalDeploy .deploy-fields>section:nth-child(2) .field:nth-child(n+4){grid-column:span 3}
+#selectTypeLxc,#selectTypeQemu{min-width:0}
+.deploy-layout .panel-title{flex-wrap:wrap}
+.deploy-layout .panel>.form-grid+.form-grid{margin-top:16px}
+@container deploy (max-width:860px){
+  .deploy-layout,#createVpsForm.deploy-layout{grid-template-columns:minmax(0,1fr)}
+  .deploy-summary{position:static}
+  .deploy-summary dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:20px}
+}
+@container deploy (max-width:540px){
+  .deploy-fields>section,.deploy-fields>.panel{padding:16px}
+  .deploy-layout .form-grid,.deploy-summary dl,.deploy-layout .grid{grid-template-columns:minmax(0,1fr)!important}
+  #normalDeploy .deploy-fields>section:nth-child(2) .field{grid-column:auto!important}
+  .deploy-presets{gap:6px}.deploy-presets button{padding:10px 7px}.deploy-presets button strong{font-size:14px}
+  .deploy-presets button span{font-size:11px}
+  .deploy-switch .btn{padding:9px 10px}
+  .deploy-layout .panel div[style*="display:flex"],#deployPanel>div[style*="display:flex"]{flex-wrap:wrap!important}
+  .deploy-layout .panel div[style*="display:flex"]>*{min-width:0;max-width:100%}
+  .deploy-title .btn{display:none}
+}
+@media(max-height:740px){.deploy-summary{position:static}}

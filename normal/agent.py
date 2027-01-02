@@ -183,7 +183,7 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=4,
+        protocol=5,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -518,11 +518,13 @@ async def terminal(ws, m):
             os.environ["TERM"] = "xterm-256color"
             try:
                 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-                os.chdir("/root")
+                os.chdir(os.path.expanduser("~"))
                 os.execvp(args[0], args)
             except OSError:
                 os._exit(127)
         shells[key] = (pid, fd)
+        if m.get('stream'):
+            return
 
         def output():
             try:
@@ -593,6 +595,146 @@ async def sync_policies(policies):
                 print("Startup policy update failed", vmid, exc)
 
 
+streams = {}
+
+
+async def wait_fd(fd, write=False):
+    loop = asyncio.get_running_loop()
+    ready = loop.create_future()
+    add = loop.add_writer if write else loop.add_reader
+    remove = loop.remove_writer if write else loop.remove_reader
+    def wake():
+        if not ready.done():
+            ready.set_result(None)
+    add(fd, wake)
+    try:
+        await ready
+    finally:
+        remove(fd)
+
+
+async def pump_terminal(ws, fd, bridge):
+    # Bound the amount of output in transit until xterm has parsed it.
+    window = 262144
+    credit = window
+    resume = asyncio.Event()
+
+    async def output():
+        nonlocal credit
+        while True:
+            if not credit:
+                resume.clear()
+                await resume.wait()
+            size = min(32768, credit)
+            if bridge:
+                data = await bridge.stdout.read(size)
+            else:
+                try:
+                    data = os.read(fd, size)
+                except BlockingIOError:
+                    await wait_fd(fd)
+                    continue
+                except OSError as exc:
+                    if exc.errno == 5:
+                        return
+                    raise
+            if not data:
+                return
+            credit -= len(data)
+            await ws.send(data)
+
+    # A stalled paste must not block the ACKs that release output credit.
+    writes = asyncio.Queue(maxsize=2048)
+    queued = 0
+
+    async def writer():
+        nonlocal queued
+        while True:
+            data = await writes.get()
+            if bridge:
+                bridge.stdin.write(data)
+                await bridge.stdin.drain()
+            else:
+                pending = memoryview(data)
+                while pending:
+                    try:
+                        pending = pending[os.write(fd, pending):]
+                    except BlockingIOError:
+                        await wait_fd(fd, True)
+            queued -= len(data)
+
+    async def inputs():
+        nonlocal credit, queued
+        async for data in ws:
+            if isinstance(data, bytes):
+                queued += len(data)
+                if queued > 1048576 or writes.full():
+                    await ws.close(1013, "Input queue full")
+                    return
+                writes.put_nowait(data)
+            else:
+                m = json.loads(data)
+                if "ack" in m:
+                    credit = min(window, credit + max(0, int(m["ack"])))
+                    resume.set()
+                elif "ping" in m:
+                    await ws.send(json.dumps({"pong": m["ping"]}))
+                elif "cols" in m:
+                    fcntl.ioctl(fd, termios.TIOCSWINSZ,
+                                struct.pack("HHHH", m["rows"], m["cols"], 0, 0))
+
+    await ws.send(json.dumps({"ready": True, "engine": "rust" if bridge else "pty"}))
+    jobs = [asyncio.create_task(f()) for f in (inputs, output, writer)]
+    try:
+        done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in jobs:
+            task.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
+async def dedicated(parent, m):
+    key = m["term"]
+    bridge = None
+    try:
+        url = panel_url() + "/ws/normal-stream"
+        async with connect(url, extra_headers={"Authorization": "Bearer " + key},
+                           ping_interval=15, max_size=65536, max_queue=8,
+                           compression=None, close_timeout=2) as ws:
+            await terminal(ws, m)
+            _, fd = shells[key]
+            helper = Path(__file__).resolve().with_name("alpm-pty")
+            if os.access(helper, os.X_OK):
+                try:
+                    bridge = await asyncio.create_subprocess_exec(
+                        str(helper), str(fd), pass_fds=(fd,),
+                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+                except OSError as error:
+                    print("PTY helper unavailable", error)
+            if not bridge:
+                os.set_blocking(fd, False)
+            await pump_terminal(ws, fd, bridge)
+    except Exception as error:
+        print("Terminal disconnected:", type(error).__name__)
+        if not parent.closed:
+            await parent.send(json.dumps(dict(term=key, end=True)))
+    finally:
+        close_shell(key)
+        if bridge:
+            if bridge.returncode is None:
+                try:
+                    bridge.kill()
+                except ProcessLookupError:
+                    pass
+            await bridge.communicate()
+
+
+def panel_url():
+    return Path("panel").read_text().strip().replace("https://", "wss://").replace("http://", "ws://")
+
+
 async def receive(ws):
     async for raw in ws:
         m = json.loads(raw)
@@ -618,6 +760,15 @@ async def receive(ws):
                 ):
                     asyncio.create_task(job(ws, dict(op="stop", data=dict(vmid=vmid))))
         elif "term" in m:
+            term = m["term"]
+            if m.get("open") and m.get("stream"):
+                task = streams[term] = asyncio.create_task(dedicated(ws, m))
+                task.add_done_callback(lambda task, key=term: streams.pop(key, None))
+                continue
+            if term in streams:
+                if m.get("end"):
+                    streams[term].cancel()
+                continue
             try:
                 await terminal(ws, m)
             except Exception:
@@ -640,10 +791,7 @@ def recover_interrupted():
 
 async def main():
     recover_interrupted()
-    url = (
-        Path("panel").read_text().strip().replace("https://", "wss://")
-        + "/ws/normal-agent"
-    )
+    url = panel_url() + "/ws/normal-agent"
     refresh_task = asyncio.create_task(refresh())
     while True:
         try:
@@ -666,6 +814,10 @@ async def main():
         except Exception as e:
             print("Reconnect:", str(e))
         finally:
+            active = list(streams.values())
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
             for k in list(shells):
                 close_shell(k)
         await asyncio.sleep(5)

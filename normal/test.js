@@ -70,7 +70,7 @@ async function agent(name, cores) {
   const state = {
     images: ["images:debian/12", "images:"+name, "images:debian/12"],
     host: {
-      protocol: 3,
+      protocol: name==="large" ? 5 : 3,
       cpus: 4,
       maxmem: 8 * 2 ** 30,
       freeRam: 6 * 2 ** 30,
@@ -85,6 +85,17 @@ async function agent(name, cores) {
   w.on("message", (buf) => {
     const m = JSON.parse(buf);
     if (m.secret) return update();
+    if (m.term && m.stream && m.open) {
+      const stream = new WS("ws://127.0.0.1:"+port+"/ws/normal-stream", {
+        headers:{Authorization:"Bearer "+m.term}
+      });
+      stream.on("open",()=>stream.send(JSON.stringify({ready:true,engine:"pty"})));
+      stream.on("message",(data,binary)=>{
+        if (binary) stream.send(data);
+        else if (JSON.parse(data).ping) stream.send(JSON.stringify({pong:JSON.parse(data).ping}));
+      });
+      return;
+    }
     if (m.term) {
       if (m.open)
         w.send(
@@ -160,7 +171,7 @@ async function main() {
     } catch {}
     await pause(100);
   }
-  for(const asset of ["/xterm/css/xterm.css","/xterm/lib/xterm.js","/xterm-addon-fit/lib/addon-fit.js"]) {
+  for(const asset of ["/xterm/css/xterm.css","/xterm/lib/xterm.js","/xterm-addon-fit/lib/addon-fit.js","/xterm-addon-webgl/lib/addon-webgl.js","/assets/normal-terminal.js","/assets/deploy.css"]) {
     const response = await fetch(base+asset);
     assert.equal(response.status,200,asset);
     assert.match(response.headers.get("content-type"),/javascript|css/);
@@ -271,6 +282,28 @@ async function main() {
     t.once("error", reject);
   });
   t.close();
+  const modern = new WS("ws://127.0.0.1:"+port+"/ws/normal/server/"+id,"alpm.v2",{
+    headers:{Cookie:headers.Cookie,Origin:base}
+  });
+  const payload = crypto.randomBytes(16384);
+  await new Promise((resolve,reject)=>{
+    modern.on("error",reject);
+    modern.on("message",(data,binary)=>{
+      if (binary) {
+        assert.deepEqual(data,payload);
+        return resolve();
+      }
+      const msg=JSON.parse(data);
+      if (msg.ready) {
+        assert.equal(msg.engine,"PTY");
+        modern.send(JSON.stringify({ping:123}));
+      } else {
+        assert.equal(msg.pong,123);
+        modern.send(payload);
+      }
+    });
+  });
+  modern.close();
   const adminHeaders = { ...headers };
   const user = {
     username: "customer",

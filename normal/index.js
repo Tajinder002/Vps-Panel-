@@ -167,6 +167,7 @@ module.exports = function ({
       send(w, { key, op, data });
     });
   }
+  const stream = require("./stream");
   const agent = new WS.Server({ noServer: true, maxPayload: 4194304 }),
     terminal = new WS.Server({ noServer: true, maxPayload: 65536 });
   app.get("/normal/:asset", (r, s, next) => {
@@ -175,6 +176,7 @@ module.exports = function ({
     s.type("text/plain").send(fs.readFileSync(__dirname + "/" + file, "utf8"));
   });
   server.on("upgrade", (r, s, h) => {
+    if (r.url === "/ws/normal-stream") return stream.upgrade(r, s, h, terms);
     if (r.url === "/ws/normal-agent") {
       const auth = r.headers.authorization || "";
       const k = get(
@@ -209,7 +211,7 @@ module.exports = function ({
         w.on("close", () => {
           for (const done of w.jobs.values())
             done({ error: "Agent disconnected" });
-          for (const t of terms.values()) if (t.agent === w) t.close();
+          for (const t of terms.values()) if (t.agent === w) t.close(1012);
           if (peers.get(id) === w) {
             peers.delete(id);
             if (node(id)?.enabled) offline(n, "offline", "Agent disconnected");
@@ -222,6 +224,7 @@ module.exports = function ({
             if (m.term) {
               const t = terms.get(m.term);
               if (t?.agent === w) {
+                if (t.dedicated) { t.close(1011); return; }
                 if (m.end) t.close();
                 else if (t.readyState === 1)
                   t.send(Buffer.from(m.output, "base64"));
@@ -365,15 +368,16 @@ module.exports = function ({
           terms.set(term, t);
           t.agent = w;
           audit(uid, "normal_terminal", id + ":" + vmid, r);
-          send(w, { term, vmid, open: true });
+          stream.attach(t, w, term, vmid, send);
           const timer = setInterval(
             () =>
               r.sessionStore.get(sid, (err, v) => {
                 try {
+                  const current = target();
                   check(
                     !err &&
                       v?.user?.id === uid &&
-                      target().id === id &&
+                      current.id === id && current.vmid === vmid &&
                       node(id)?.enabled,
                   );
                 } catch {
@@ -383,9 +387,6 @@ module.exports = function ({
             3000,
           );
           t.on("error", () => t.terminate());
-          t.on("message", (data) =>
-            send(w, { term, input: data.toString("base64") }),
-          );
           t.on("close", () => {
             clearInterval(timer);
             terms.delete(term);

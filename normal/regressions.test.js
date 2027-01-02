@@ -18,12 +18,12 @@ assert.match(checkRam(1537),/available 1536/);
 const ui = fs.readFileSync(__dirname + "/../public/assets/normal.js","utf8");
 const image = {options:[]}, create = {}, save = {}, template = {};
 const controls = {"#templateOnly":template,"#saveNormal":save,"button[type=submit]":create,"#osAvailability":{}};
-const form = {isConnected:true,querySelector:k=>controls[k],
+const form = {isConnected:true,querySelectorAll:()=>[],addEventListener(){},querySelector:k=>controls[k],
   elements:{image,cores:{},memory:{},disk:{},nodeId:{}}};
 let refresh;
 const deploy = vm.runInNewContext(ui + "\nNormal.deploy", {
-  esc:String, URLSearchParams, location:{search:""}, clearTimeout(){},
-  setTimeout(fn){refresh=fn;}, $:k=>k==="#normalDeploy"?form:{},
+  esc:String, document:{hidden:false}, URLSearchParams, location:{search:""}, clearTimeout(){},
+  setTimeout(fn){refresh=fn;}, $:k=>k==="#normalDeploy"?form:{previousElementSibling:{querySelectorAll:()=>[]}},
   api:async()=>({nodes:[{id:1,kind:"normal",enabled:true,name:"Test"}],
     templates:[],users:[],images:["ubuntu:24.04"]})
 });
@@ -57,3 +57,19 @@ const deploy = vm.runInNewContext(ui + "\nNormal.deploy", {
   assert.match(box.innerHTML,/option value=""[^>]*>Current OS unavailable/);
   console.log("PASS reinstall image fallback");
 })();
+
+const wasm = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(__dirname + "/../public/assets/charts.wasm"))).exports;
+for (const n of [227,720,16384]) {
+  const values = new Float64Array(wasm.memory.buffer,wasm.values(),n);
+  values.fill(1);
+  values[42]=100;
+  values[43]=0;
+  const count=wasm.select(n);
+  const indices=Array.from(new Uint32Array(wasm.memory.buffer,wasm.indices(),count));
+  assert.ok(count <= 226 && indices.includes(42) && indices.includes(43));
+  assert.ok(indices.every((index,i)=>!i || indices[i-1]<index));
+  assert.equal(indices[0],0);
+  assert.equal(indices.at(-1),n-1);
+}
+assert.equal(wasm.select(16385),0);
+console.log("PASS chart downsampling boundaries and extrema");

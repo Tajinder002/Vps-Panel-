@@ -159,7 +159,7 @@ function renderPerfChartCard({ uid, title, subtitle, times, series, formatVal, f
             <text x="${padL - 8}" y="${t.y + 3}" text-anchor="end" class="perf-axis-label">${esc(t.label)}</text>
           `).join("")}
           ${seriesCoords.map((coords, idx) => {
-            const p = buildSmoothPerfPath(coords.map(c => [c[0], c[1]]), padT, baseY);
+            const p = buildSmoothPerfPath(chartPoints(coords), padT, baseY);
             const col = series[idx].color;
             const last = coords[coords.length - 1];
             return `
@@ -230,14 +230,22 @@ function bindPerfChartInteractions(s, status, cData) {
     btn.onclick = async () => {
       const tf = btn.dataset.perfTf;
       if (!tf || tf === state.vpsTimeframe) return;
-      state.vpsTimeframe = tf;
+      const previous = state.vpsTimeframe;
       const tabWrap = $("#vpsTabContent");
       if (tabWrap) tabWrap.innerHTML = renderSpinnerLoader("Loading performance history…", "", { inPanel: true, compact: true });
+      const loading = tabWrap?.firstElementChild;
       try {
         const d = await api(`/servers/${s.id}/rrd?timeframe=${encodeURIComponent(tf)}`);
-        if (tabWrap) tabWrap.innerHTML = renderVpsTabContent(s, status, cData, d.rrd || []);
+        if (!tabWrap?.isConnected || state.vpsTab !== "performance" || !tabWrap.contains(loading)) return;
+        state.vpsTimeframe = tf;
+        currentVpsView.rrd = d.rrd || [];
+        tabWrap.innerHTML = renderVpsTabContent(s, status, cData, currentVpsView.rrd);
       } catch (err) {
-        toast(err.message || "Failed to load performance history", "error");
+        if (tabWrap?.isConnected && tabWrap.contains(loading) && state.vpsTab === "performance") {
+          state.vpsTimeframe = previous;
+          tabWrap.innerHTML = renderVpsTabContent(s,status,cData,currentVpsView.rrd);
+          toast(err.message || "Failed to load performance history", "error");
+        }
       }
     };
   });
@@ -1878,8 +1886,14 @@ async function handleRootClick(e) {
           state.vpsTab = "specs";
           return await renderPage();
         }
+        if (nextTab === state.vpsTab) return;
         state.vpsTab = nextTab;
-        return await renderPage();
+        const view = currentVpsView, pane = $("#vpsTabContent");
+        if (!pane || !view || state.currentServerId !== view.s.id ||
+            Date.now()-view.timestamp > 60000) return await renderPage();
+        $$('.tab-btn[data-action="vps-tab"]').forEach(b => b.classList.toggle("active", b.dataset.tab === nextTab));
+        pane.innerHTML = renderVpsTabContent(view.s, view.status, view.cData, view.rrd);
+        return;
       }
       if (action === "reinstall-vps") return await reinstallModal(id);
       if (action === "edit-vps") return await openEditVps(id);
@@ -2417,14 +2431,15 @@ function setupVpsFilterEvents(allServers) {
   const chips = $("#vpsFilterChips");
   const container = $("#serverCardsContainer");
   const apply = () => {
-    const filtered = filterServers(allServers);
+    const filtered = filterServers(state.servers || allServers);
     if (container) container.innerHTML = serverCards(filtered);
-    updateServerStatuses(filtered);
   };
   if (searchInput) {
+    let searchFrame;
     searchInput.oninput = () => {
       state.vpsSearchQuery = searchInput.value.trim();
-      apply();
+      cancelAnimationFrame(searchFrame);
+      searchFrame = requestAnimationFrame(apply);
     };
   }
   if (chips) {
@@ -2459,7 +2474,28 @@ async function openServer(id) {
   await renderPage();
 }
 
+let currentVpsView, chartModule;
+function prepareCharts() {
+  if (!window.WebAssembly?.instantiateStreaming || chartModule) return;
+  chartModule = WebAssembly.instantiateStreaming(fetch("/assets/charts.wasm?v=1"))
+    .then(({instance}) => { chartModule = instance.exports; })
+    .catch(() => { chartModule = null; });
+}
+
+// Decimate only the SVG path. Crosshairs, averages and peaks use every sample.
+function chartPoints(coords) {
+  const wasm = chartModule;
+  if (!wasm?.select || coords.length <= 226 || coords.length > 16384) return coords;
+  const values = new Float64Array(wasm.memory.buffer, wasm.values(), coords.length);
+  for (let i=0;i<coords.length;i++) values[i] = coords[i][2];
+  const length = wasm.select(coords.length);
+  return Array.from(new Uint32Array(wasm.memory.buffer,wasm.indices(),length), i=>coords[i]);
+}
+
 async function vpsDashboardPage(c) {
+  currentVpsView = null;
+  prepareCharts();
+  state.vpsTimeframe = "hour";
   const id = state.currentServerId;
   let s = (state.servers || []).find(x => x.id === id);
   if (!s) {
@@ -2489,7 +2525,9 @@ async function vpsDashboardPage(c) {
       api(`/servers/${id}/config`),
       api(`/servers/${id}/rrd?timeframe=hour`).catch(() => ({ rrd: [] }))
     ]);
+    if (state.currentServerId !== id || state.page !== "vps") return;
     const status = st.status || {}, cData = cfg.config || {}, rrd = rrdData.rrd || [];
+    currentVpsView = {s, status, cData, rrd, timestamp:Date.now()};
     if (cfg.os_type && (!s.os_type || s.os_type === "linux")) s.os_type = cfg.os_type;
     if (cfg.os_label && !s.os_label) s.os_label = cfg.os_label;
     const isSuspended = !!s.is_suspended;
@@ -4030,7 +4068,7 @@ async function openXtermConsole(id) {
     }
 
     try {
-      const { Term: TerminalCtor, Fit: FitAddonCtor } = await ensureXtermAvailable();
+      const { Term: TerminalCtor, Fit: FitAddonCtor } = await ensureGlobalXtermAvailable();
 
       const res = await api(`/servers/${id}/termproxy`, { method: "POST" });
       if (!res.ok || !res.sessionId) {
@@ -4302,72 +4340,6 @@ async function openXtermConsole(id) {
       }
       toast(err.message, "error");
     }
-  }
-
-  function getTerminalCtor() {
-    if (typeof window.Terminal === "function") return window.Terminal;
-    if (window.Terminal && typeof window.Terminal.Terminal === "function") return window.Terminal.Terminal;
-    if (window.Terminal && typeof window.Terminal.default === "function") return window.Terminal.default;
-    return null;
-  }
-
-  function getFitAddonCtor() {
-    if (window.FitAddon && typeof window.FitAddon.FitAddon === "function") return window.FitAddon.FitAddon;
-    if (typeof window.FitAddon === "function") return window.FitAddon;
-    if (window.FitAddon && typeof window.FitAddon.default === "function") return window.FitAddon.default;
-    return null;
-  }
-
-  function injectScript(src) {
-    return new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = src;
-      s.async = false;
-      s.setAttribute("data-cfasync", "false");
-      s.onload = () => resolve();
-      s.onerror = (e) => reject(new Error(`Failed to load: ${src}`));
-      document.head.appendChild(s);
-    });
-  }
-
-  async function ensureXtermAvailable() {
-    let Term = getTerminalCtor();
-    let Fit = getFitAddonCtor();
-    if (Term && Fit) return { Term, Fit };
-
-    // Wait up to 2 seconds if scripts are already downloading
-    for (let i = 0; i < 20; i++) {
-      await new Promise(r => setTimeout(r, 100));
-      Term = getTerminalCtor();
-      Fit = getFitAddonCtor();
-      if (Term && Fit) return { Term, Fit };
-    }
-
-    // Try dynamic load from local routes
-    try {
-      await injectScript(`/xterm/lib/xterm.js?_t=${Date.now()}`);
-      await injectScript(`/xterm-addon-fit/lib/addon-fit.js?_t=${Date.now()}`);
-    } catch (e) {
-      console.warn("[xterm] Local load failed, attempting CDN fallback:", e);
-    }
-
-    Term = getTerminalCtor();
-    Fit = getFitAddonCtor();
-    if (Term && Fit) return { Term, Fit };
-
-    // CDN fallback (jsdelivr)
-    try {
-      await injectScript("https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/lib/xterm.js");
-      await injectScript("https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/lib/addon-fit.js");
-    } catch (e) {
-      console.error("[xterm] CDN load failed:", e);
-    }
-
-    Term = getTerminalCtor();
-    Fit = getFitAddonCtor();
-    if (Term && Fit) return { Term, Fit };
-
-    throw new Error("Terminal engine (xterm.js) could not be loaded. Please disable Cloudflare Rocket Loader or check network connection.");
   }
 
   initConnection();
@@ -5316,52 +5288,24 @@ function fallbackXtermCopy(text) {
   document.body.removeChild(ta);
 }
 
-async function ensureGlobalXtermAvailable() {
-  const getTermCtor = () => (typeof window.Terminal === "function" ? window.Terminal : (window.Terminal?.Terminal || window.Terminal?.default || null));
-  const getFitCtor = () => (window.FitAddon?.FitAddon || (typeof window.FitAddon === "function" ? window.FitAddon : (window.FitAddon?.default || null)));
-  const injectScript = (src) => new Promise((resolve, reject) => {
-    const s = document.createElement("script");
-    s.src = src;
-    s.async = false;
-    s.setAttribute("data-cfasync", "false");
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error(`Failed to load: ${src}`));
-    document.head.appendChild(s);
+let terminalLibraries;
+function ensureGlobalXtermAvailable() {
+  if (terminalLibraries) return terminalLibraries;
+  const load = (path, css = false) => new Promise((resolve,reject) => {
+    const el = document.createElement(css ? "link" : "script");
+    if (css) { el.rel = "stylesheet"; el.href = path; }
+    else { el.src = path; el.async = false; el.dataset.cfasync = "false"; }
+    el.onload = resolve;
+    el.onerror = () => reject(new Error("Could not load " + path));
+    document.head.appendChild(el);
   });
-
-  let Term = getTermCtor();
-  let Fit = getFitCtor();
-  if (Term && Fit) return { Term, Fit };
-
-  for (let i = 0; i < 15; i++) {
-    await new Promise(r => setTimeout(r, 100));
-    Term = getTermCtor();
-    Fit = getFitCtor();
-    if (Term && Fit) return { Term, Fit };
-  }
-
-  try {
-    await injectScript(`/xterm/lib/xterm.js?_t=${Date.now()}`);
-    await injectScript(`/xterm-addon-fit/lib/addon-fit.js?_t=${Date.now()}`);
-  } catch (e) {
-    console.warn("[xterm] Local load failed, attempting CDN fallback:", e);
-  }
-
-  Term = getTermCtor();
-  Fit = getFitCtor();
-  if (Term && Fit) return { Term, Fit };
-
-  try {
-    await injectScript("https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/lib/xterm.js");
-    await injectScript("https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/lib/addon-fit.js");
-  } catch (e) {
-    console.error("[xterm] CDN load failed:", e);
-  }
-
-  Term = getTermCtor();
-  Fit = getFitCtor();
-  if (Term && Fit) return { Term, Fit };
-  throw new Error("Terminal engine (xterm.js) could not be loaded. Please disable Cloudflare Rocket Loader or check network connection.");
+  terminalLibraries = Promise.all([
+    load("/xterm/css/xterm.css?v=6.0.0", true),
+    load("/xterm/lib/xterm.js?v=6.0.0"),
+    load("/xterm-addon-fit/lib/addon-fit.js?v=0.11.0")
+  ]).then(() => ({ Term: window.Terminal, Fit: window.FitAddon.FitAddon }))
+    .catch(error => { terminalLibraries = null; throw error; });
+  return terminalLibraries;
 }
 
 async function initNodeRootShell(d) {
@@ -6000,7 +5944,7 @@ function renderCreateVpsForm(c, d) {
     const onlines = (d.lxcTemplates || []).filter(t => !locals.includes(t));
     let lHtml = "";
     if (locals.length > 0) {
-      lHtml += '<optgroup label="Downloaded Local Templates (Instant Deployment ~2s)">';
+      lHtml += '<optgroup label="Downloaded local templates">';
       lHtml += locals.map((t, idx) => {
         const val = t.volid || t.template || t.package;
         const label = t.name || t.headline || t.package || val;
@@ -6097,7 +6041,7 @@ function renderCreateVpsForm(c, d) {
     <div class="page-head">
       <div>
         <h1>${ico("zap")} Deploy Virtual Server</h1>
-        <p>Deploy a new KVM Virtual Machine or LXC Linux Container with complete A-to-Z Proxmox VE hardware, network, DNS and OS configuration.</p>
+        <p>Choose a Proxmox node, operating system and resource limits.</p>
       </div>
       <div style="display:flex;gap:8px">
         <button class="btn ghost" data-page="servers">Virtual servers</button>
@@ -6109,8 +6053,8 @@ function renderCreateVpsForm(c, d) {
       <div style="display:flex;align-items:center;gap:12px">
         <span style="display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:9px;background:var(--accent);color:var(--accent-fg);flex-shrink:0">${ico("layers", "lg")}</span>
         <div>
-          <div style="font-weight:700;font-size:14px;color:var(--text)">Want 1-Click Fast Deployment from VM Templates?</div>
-          <div class="small muted" style="margin-top:2px">Use standardized LXC and QEMU templates with automated dedicated IP pool allocation.</div>
+          <div style="font-weight:700;font-size:14px;color:var(--text)">Saved templates</div>
+          <div class="small muted" style="margin-top:2px">Reuse a saved configuration for this deployment.</div>
         </div>
       </div>
       <button class="btn primary small" data-page="templates">${ico("layers", "sm")} Open VM Templates</button>
@@ -6162,7 +6106,7 @@ function renderCreateVpsForm(c, d) {
               <span style="color:var(--text);display:inline-flex">${ico("lxc", "lg")}</span>
               <div><b style="font-size:15px;color:var(--text)">LXC Linux Container</b> <span class="tag" style="margin-left:8px;background:var(--panel2);color:var(--text);border-color:var(--line-strong)">Container</span></div>
             </div>
-            <p class="muted small" style="margin:0;line-height:1.45">Lightweight Linux container. Shared host kernel, near-zero overhead, instant 2-second boot, and standard OS appliances.</p>
+            <p class="muted small" style="margin:0;line-height:1.45">Run a Linux container on the host kernel using an appliance template.</p>
           </div>
         </div>
 
@@ -6180,7 +6124,7 @@ function renderCreateVpsForm(c, d) {
           <div class="field" id="templateField">
             <label>Operating System / Template (${isQemu ? 'QEMU Cloud-Init Templates' : 'LXC Appliance Templates'})</label>
             <select name="templateId" id="createTemplateSelect" required>${templateOptionsHtml}</select>
-            <span class="small muted" style="margin-top:3px">${isQemu ? 'Cloud-Init will inject user credentials, hostname, network IP, DNS and SSH keys on first boot.' : 'Select local pre-downloaded template for fastest 2-second deployment or official Proxmox appliance.'}</span>
+            <span class="small muted" style="margin-top:3px">${isQemu ? 'Cloud-Init will inject user credentials, hostname, network IP, DNS and SSH keys on first boot.' : 'Use a local template or download an official Proxmox appliance.'}</span>
           </div>
         ` : ''}
 
@@ -6704,6 +6648,7 @@ function renderCreateVpsForm(c, d) {
 </form>
   `;
 
+  if (isLxc) Normal.styleProxmox(c.querySelector('#createVpsForm'));
   setupCreateVpsEvents(c, d);
 }
 
@@ -12007,6 +11952,25 @@ function initSettingsControllers() {
 // ==========================================
 
 let liveSocket = null;
+// Collapse bursts into a single paint and keep only the latest sample per feed
+// in background tabs. Permission and suspension events still run immediately.
+const pendingPaints = new Map();
+let paintFrame = 0;
+function flushTelemetry() {
+  paintFrame = 0;
+  if (document.hidden) return;
+  const pending = Array.from(pendingPaints);
+  pendingPaints.clear();
+  for (const [paint, value] of pending) paint(value);
+}
+function queueTelemetry(paint,value) {
+  pendingPaints.set(paint,value);
+  if (!document.hidden && !paintFrame) paintFrame = requestAnimationFrame(flushTelemetry);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && pendingPaints.size && !paintFrame) paintFrame = requestAnimationFrame(flushTelemetry);
+});
+
 function initSocketConnection() {
   if (typeof io === "undefined") {
     console.warn("Socket.io client script not loaded.");
@@ -12080,20 +12044,20 @@ function initSocketConnection() {
     });
 
     liveSocket.on("vps:batch_stats", (batch) => {
-      onLiveBatchStats(batch);
+      queueTelemetry(onLiveBatchStats, batch);
     });
 
     liveSocket.on("vps:stats", (stats) => {
-      onLiveSingleStats(stats);
+      queueTelemetry(onLiveSingleStats, stats);
     });
 
     liveSocket.on("cluster:summary", (summary) => {
-      onLiveClusterSummary(summary);
+      queueTelemetry(onLiveClusterSummary, summary);
     });
 
     liveSocket.on("tasks:update", (data) => {
       if (state.page === "tasks" && data && data.tasks) {
-        renderLiveTasksTable(data.tasks);
+        queueTelemetry(renderLiveTasksTable, data.tasks);
       }
     });
 
@@ -12126,21 +12090,24 @@ function initSocketConnection() {
       }
     });
 
-    liveSocket.on("vps:list_changed", async () => {
-      try {
-        const d = await api("/dashboard");
-        state.servers = d.servers;
-        if (state.page === "servers") {
+    let listTimer;
+    liveSocket.on("vps:list_changed", () => {
+      clearTimeout(listTimer);
+      listTimer = setTimeout(async () => {
+        try {
+          if (state.page === "overview" && !quickBusy) return await renderPage();
+          if (!["servers","admin-servers"].includes(state.page)) return;
+          const list = $("#serverCardsContainer");
+          if (!list) return;
+          const d = await api("/dashboard");
+          if (!list.isConnected) return;
+          state.servers = d.servers;
           const container = $("#serverCardsContainer");
           if (container) container.innerHTML = serverCards(filterServers(d.servers));
           updateVpsFilterCounts(d.servers);
-        } else if (state.page === "overview") {
-          await renderPage();
-        }
-      } catch {}
+        } catch {}
+      },150);
     });
-
-    
 
     liveSocket.on("settings:updated", (data) => {
       if (data && data.settings) {
@@ -12203,8 +12170,9 @@ function onLiveBatchStats(batch) {
 
   // 1. Sync in-memory state.servers
   if (!state.servers) state.servers = [];
+  const byId = new Map(state.servers.map(server => [server.id,server]));
   for (const st of batch) {
-    const existing = state.servers.find(x => x.id === st.id);
+    const existing = byId.get(st.id);
     if (existing) {
       existing.status = st.status;
       existing.uptime = st.uptime;
@@ -12214,9 +12182,10 @@ function onLiveBatchStats(batch) {
     }
   }
 
+  if (!["admin-servers","servers","profile","overview","admin-overview"].includes(state.page)) return;
   // 2. Update each server card in DOM
   for (const st of batch) {
-    const existing = state.servers.find(x => x.id === st.id);
+    const existing = byId.get(st.id);
     if (existing && existing.is_suspended) {
       const pill = $(`#server-status-${st.id}`);
       if (pill) {
@@ -12292,6 +12261,7 @@ function onLiveBatchStats(batch) {
 function onLiveSingleStats(stats) {
   if (state.page !== "vps" || Number(state.currentServerId) !== Number(stats.id)) return;
 
+  if (currentVpsView?.s.id === stats.id) Object.assign(currentVpsView.status,stats);
   const curServer = (state.servers || []).find(x => x.id === stats.id);
   if (curServer && curServer.is_suspended) {
     const titleStatus = $("#vpsTitleStatus");
@@ -13033,6 +13003,52 @@ async function renderPage() {
   }
 }
 
+// These read-only screens share the same shell, authentication and data APIs.
+// Forms, consoles and all other routes keep their normal document lifecycle.
+const quickPages = new Map([
+  ["/","overview"], ["/admin","admin-overview"], ["/servers","servers"],
+  ["/admin/servers","admin-servers"], ["/admin/nodes","nodes"]
+]);
+let quickBusy = false;
+function initQuickNavigation() {
+  const sidebar = $("#sidebar");
+  if (!sidebar || quickPages.get(location.pathname) !== state.page) return;
+  const links = [...sidebar.querySelectorAll("a.convoy-side-link")];
+  async function navigate(link) {
+    quickBusy = true;
+    try {
+      state.page = quickPages.get(link.pathname);
+      state.vpsFilterType = "all";
+      state.vpsSearchQuery = "";
+      state.servers = [];
+      window.__EJS_CTX__.page = state.page;
+      window.__EJS_CTX__.portalMode = link.pathname.startsWith("/admin") ? "admin" : "user";
+      links.forEach(item=>item.classList.toggle("active", item === link));
+      sidebar.classList.remove("open");
+      $("#sidebarBackdrop")?.classList.remove("open");
+      const title = link.textContent.trim();
+      $("#crumb").textContent = title;
+      document.title = title + " — " + $("#headerBrandName").textContent;
+      window.scrollTo(0,0);
+      await renderPage();
+    } finally { quickBusy = false; }
+  }
+  sidebar.addEventListener("click", event => {
+    const link = event.target.closest("a.convoy-side-link");
+    if (!link || !quickPages.has(link.pathname) || quickBusy || event.defaultPrevented ||
+        event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+        quickPages.get(location.pathname) !== state.page) return;
+    event.preventDefault();
+    if (location.pathname !== link.pathname) history.pushState({panel:true},"",link.href);
+    navigate(link);
+  });
+  window.addEventListener("popstate", () => {
+    const link = links.find(item=>item.pathname === location.pathname);
+    if (!link || !quickPages.has(location.pathname) || quickBusy) return location.reload();
+    navigate(link);
+  });
+}
+
 async function ejsHandleRootClick(e) {
   if (e.target.closest("#logoutBtn")) return;
   const nav = e.target.closest("[data-page]");
@@ -13287,11 +13303,13 @@ async function boot() {
 
   await renderPage();
   initSocketConnection();
+  initQuickNavigation();
 }
 
-document.addEventListener("submit", () => {
-  startTopLoader();
-  setTimeout(() => { finishTopLoader(); }, 10000);
+// API submissions have their own progress tracking. Only show an extra
+// loader for a native form navigation, never for a cancelled submit.
+document.addEventListener("submit", event => {
+  if (!event.defaultPrevented) startTopLoader();
 });
 
 boot();

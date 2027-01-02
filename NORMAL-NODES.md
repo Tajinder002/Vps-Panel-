@@ -130,3 +130,33 @@ Under Admin → Nodes → View Details, open OS images to search the agent's cat
 Start maintenance pauses new Normal Node deployments, including automatic placement. It does not interrupt existing jobs or power down containers. Existing VPS management and image preparation remain available. Choose End maintenance to resume placement. Maintenance persists in the panel database.
 
 Admin API endpoints on /api/admin/nodes/:id include POST /maintenance with a boolean maintenance field and POST /images with action list, refresh, download or remove. Download accepts image from the catalog. Remove requires the full fingerprint. List returns local, remote and cached arrays. The other image actions return a job key and use the existing polling endpoint.
+
+## Terminal and chart update
+
+Update the panel from this repository with `git pull --ff-only`, run `npm ci` to install the pinned xterm dependencies and restart the panel. Serve WebSocket upgrades for all three paths, including the Authorization header on outbound agent connections.
+
+| Path | Traffic |
+|---|---|
+| `/ws/normal-agent` | Agent control, jobs and resource samples |
+| `/ws/normal-stream` | One outbound binary connection per modern shell |
+| `/ws/normal/{node,server}/ID` | Authenticated browser terminal |
+
+Use HTTPS. Upgrade existing nodes as described above once active jobs finish. A proxy restricted to the old paths needs the new stream route before you upgrade. With an older agent the terminal shows **Legacy agent**, keeps its 80 by 24 grid and measures latency to the panel. Updated nodes show the browser-to-agent round trip through the panel. This measures transport delay, excluding the time commands spend running.
+
+Each tab starts its own shell. Closing it ends that session. Reconnect starts a new session and never repeats previous input. Use a session manager such as tmux inside the guest for work that must survive disconnection. The standard renderer starts immediately. Click **GPU off** to enable WebGL per shell. If GPU rendering slows down output, click **GPU on** to switch back. Each shell has 256 KiB of output credit. The browser acknowledges bytes processed by xterm. Input is bounded independently so slow paste operations do not block output acknowledgments.
+
+### Optional Rust components
+
+The compiled chart module ships with the frontend. No Rust install is required on the panel. Dense charts draw a maximum of 226 points per line with the Rust WebAssembly module. Tooltips and statistics still use the full history. The JavaScript path works without WebAssembly. To reproduce the build with rustc 1.101.0, install the wasm32-unknown-unknown target and run `sh rust/build-charts.sh` from the repository root.
+
+The default agent handles PTY traffic directly with nonblocking I/O. A Rust helper can isolate PTY reads and writes in a separate process on Linux. The extra pipe hop can increase latency. Compare both paths on the target hardware before enabling it. With a local copy of the repository on the node and rustc installed, run from its root directory
+
+```bash
+rustc --edition 2021 -O rust/terminal.rs -o alpm-pty
+ALPM_TEST_PTY="$PWD/alpm-pty" python3 normal/test_stream.py
+sudo install -o root -g root -m 755 alpm-pty /opt/alpm-node/alpm-pty
+```
+
+New binary sessions show **Rust** if the helper starts. It inherits the shell descriptor from the agent and opens no network ports. To disable the helper for new sessions, rename the installed executable to `alpm-pty.disabled`. No key rotation is needed just to enable or disable the helper.
+
+Run `npm test` and `python3 -m unittest discover -s normal -p 'test_*.py'` before deployment. The agent tests use a local PTY and simulated LXD calls. On a staging node verify `stty size` after resizing, open a second shell, try a long listing in the first, and check that the other session and node stats remain responsive.
