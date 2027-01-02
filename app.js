@@ -1082,6 +1082,22 @@ const xtermStaticOptions = {
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 
+// Compress the large public bundle once, outside the request path.
+{
+  const bundle = require("node:fs").readFileSync(path.join(__dirname, "public/assets/panel-core.js"));
+  const gzip = require("node:zlib").gzipSync(bundle);
+  app.get("/assets/panel-core.js", (req, res, next) => {
+    res.vary("Accept-Encoding");
+    if (req.headers.range || req.acceptsEncodings("gzip", "identity") !== "gzip") return next();
+    res.set({
+      "Content-Encoding": "gzip",
+      "Content-Type": "application/javascript; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=60, must-revalidate"
+    }).send(gzip);
+  });
+}
+
 app.use("/assets", express.static(path.join(__dirname, "public", "assets"), {
   dotfiles: "deny",
   index: false,
@@ -3564,6 +3580,23 @@ require("./discord").install({
   actions:{action:panelAction,suspend:panelSuspend,unsuspend:panelUnsuspend,renew:panelRenew},
   encrypt,decrypt,token:()=>getDiscordConfig().botToken,getNode,pve,ensure:ensureServerPveNode,endpoint:serverEndpoint
 });
+// The detail view fetches live metrics separately. Avoid probing unrelated nodes.
+app.get("/api/servers/:id/summary", requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) return res.sendStatus(400);
+  const admin = req.user.role === "admin";
+  const row = db.prepare(`
+    SELECT s.*,n.name AS node_name,n.location AS node_location,n.country_code AS node_country
+      ${admin ? ",u.username" : ""}
+    FROM servers s JOIN nodes n ON n.id=s.node_id
+      ${admin ? "JOIN users u ON u.id=s.user_id" : ""}
+    WHERE s.id=? ${admin ? "" : "AND s.user_id=?"}
+  `).get(...(admin ? [id] : [id, req.user.id]));
+  if (!row) return res.status(404).json({error:"Server not found."});
+  if (row.lxd) { row.lxd = true; row.pve_node = row.node_name; }
+  res.json({server:enrichServerExpiry(row)});
+});
+
 app.get("/api/dashboard", requireAuth, async (req, res, next) => {
   try {
     const rows = req.user.role === "admin"
@@ -6102,7 +6135,9 @@ app.get("/api/admin/overview", requireAuth, requireAdmin, async (req, res) => {
 
   const forceVersionRefresh = req.query.refreshVersion === "1";
   const [versionInfo] = await Promise.all([
-    fetchLatestPanelVersion({ forceRefresh: forceVersionRefresh }),
+    forceVersionRefresh ? fetchLatestPanelVersion({forceRefresh:true})
+      : panelVersionCache && Date.now() - panelVersionCache.checkedAtMs < PANEL_VERSION_CACHE_TTL_MS
+        ? panelVersionCache.data : {installed:PANEL_VERSION, status:"pending"},
     Promise.allSettled(nodesRows.map(async (node) => {
       if (!node.enabled) {
         nodeHealth.push({ id: node.id, name: node.name, host: node.host, port: node.port, enabled: false, online: false, status: "disabled", error: "Node disabled by administrator" });

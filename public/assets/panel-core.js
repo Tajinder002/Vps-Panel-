@@ -806,6 +806,7 @@ async function api(url, opts = {}) {
         }
       }
       const err = new Error(data.error || `Request failed (${r.status})`);
+      err.status = r.status;
       if (state.user?.role === "admin" && data && data.is_node_down) {
         err.isNodeDown = true;
         err.nodeName = data.node_name;
@@ -2462,7 +2463,14 @@ async function vpsDashboardPage(c) {
   const id = state.currentServerId;
   let s = (state.servers || []).find(x => x.id === id);
   if (!s) {
-    try { const d = await api("/dashboard"); state.servers = d.servers; s = (state.servers || []).find(x => x.id === id); } catch {}
+    try {
+      const result = await api(`/servers/${id}/summary`);
+      if (state.currentServerId !== id || state.page !== "vps") return;
+      s = result.server;
+      state.servers = [...(state.servers || []).filter(x => x.id !== id), s];
+    } catch (err) {
+      if (err.status !== 404) throw err;
+    }
   }
   if (!s) {
     c.innerHTML = `<div class="panel"><div class="empty">VPS #${id} not found. <br><br><button class="btn" data-action="back-servers">${ico("arrowLeft")} Back to servers</button></div></div>`;
@@ -12498,7 +12506,10 @@ function renderPanelVersionCardBody(ver) {
   let badgeHtml = `<span class="tag" style="background:rgba(234,179,8,0.12);color:var(--amber);border-color:rgba(234,179,8,0.3);font-weight:700">${ico("alert", "sm")} Check Failed</span>`;
   let hintHtml = `<div class="small" style="color:var(--red)">${esc(ver?.error || "Could not reach GitHub version source.")}</div>`;
 
-  if (st === "up_to_date") {
+  if (st === "pending") {
+    badgeHtml = '<span class="tag">Checking…</span>';
+    hintHtml = "";
+  } else if (st === "up_to_date") {
     badgeHtml = `<span class="tag" style="background:rgba(34,197,94,0.12);color:var(--green);border-color:rgba(34,197,94,0.3);font-weight:700">${ico("check", "sm")} Up to Date</span>`;
     hintHtml = `<div class="small muted">Running the latest official ALPM release.</div>`;
   } else if (st === "update_available") {
@@ -12787,6 +12798,19 @@ async function renderAdminConvoyOverview(c) {
     </div>
   `;
 
+  if (ver.status === "pending") {
+    const card = $("#panelVersionCardBody");
+    const button = $("#checkPanelUpdateBtn");
+    if (button) button.disabled = true;
+    fetch("/api/admin/version", {credentials:"same-origin"})
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(data => data.version, () => ({installed:ver.installed,status:"check_failed"}))
+      .then(version => {
+        if (!card?.isConnected) return;
+        card.innerHTML = renderPanelVersionCardBody(version);
+        bindCheckBtn();
+      });
+  }
   const bindCheckBtn = () => {
     const checkBtn = $("#checkPanelUpdateBtn");
     if (!checkBtn) return;
