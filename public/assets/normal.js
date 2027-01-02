@@ -120,13 +120,21 @@ const Normal = (() => {
     });
   }
   function imageManager(box, nodeId) {
-    box.innerHTML = `<div class="page-head"><h3>OS image manager</h3>
-      ${btn("Refresh catalog","refreshImages")}</div>
-      <p class="muted">Download an image to this host before deployment. Only unused private copies downloaded here can be removed.</p>
-      <div class="form-grid"><div class="field"><label>Search images</label><input id="filterImages" placeholder="Debian, Ubuntu…"></div>
-      ${choice("remoteOS","Available on this node","")}</div>
-      ${btn("Download","downloadImage")} <span role="status" id="cacheStatus"></span>
+    box.innerHTML = `<div class="modal-head"><h3 id="imageTitle">OS image manager</h3>
+        <button type="button" class="close" id="closeImages" aria-label="Close image manager" autofocus>×</button></div>
+      <p class="muted">Download an image to this node. Only unused private copies downloaded here can be removed.</p>
+      <div class="form-grid" style="margin-top:16px">
+        <div class="field"><label for="filterImages">Search images</label>
+          <input id="filterImages" placeholder="Debian, Ubuntu…"></div>
+        <div class="field"><label for="remoteOS">Available on this node</label>
+          <select id="remoteOS" name="remoteOS"></select></div>
+      </div>
+      <div class="actions">${btn("Download","downloadImage")}${btn("Refresh catalog","refreshImages")}
+        <button type="button" id="retryImages" class="btn ghost hidden">Retry loading</button></div>
+      <p role="status" id="cacheStatus" style="margin:14px 0;overflow-wrap:anywhere"></p>
       <h4>Local images</h4><div id="localImages"></div>`;
+    box.querySelector("#closeImages").onclick = () => box.close();
+    const retry = box.querySelector("#retryImages");
     const select = box.querySelector("select");
     const filter = box.querySelector("#filterImages");
     const list = box.querySelector("#localImages");
@@ -141,18 +149,25 @@ const Normal = (() => {
       select.onchange();
     }
     select.onchange = () => {
-      download.disabled = running || !select.value || catalog.cached.includes(select.value);
+      download.disabled = running || !catalog || !select.value || catalog.cached.includes(select.value);
     };
     filter.oninput = () => { if (catalog) display(); };
     async function run(action, extra={}) {
       if (running) return;
       running = true;
-      box.querySelectorAll("button,input,select").forEach(x=>x.disabled=true);
-      status.textContent = action==="download" ? "Downloading to the host…" : "Checking images…";
+      retry.classList.add("hidden");
+      box.querySelectorAll("button:not(#closeImages),input,select").forEach(x=>x.disabled=true);
+      status.textContent = {list:"Loading images…", refresh:"Refreshing catalog…",
+        download:"Downloading to the host…", remove:"Removing image…"}[action];
       try {
         const url="/admin/nodes/"+nodeId+"/images";
         if(action!=="list") await tracked(url,{action,...extra},download);
-        catalog=await post(url,{action:"list"});
+        const result = await api(url, {
+          method:"POST", body:JSON.stringify({action:"list"}), signal:AbortSignal.timeout?.(30000)
+        });
+        if (![result?.remote, result?.local, result?.cached].every(Array.isArray))
+          throw new Error("Invalid image catalog. Check the node agent.");
+        catalog = result;
         if (!box.isConnected) return;
         display();
         list.innerHTML = catalog.local.map((x,i)=>`<div class="actions">
@@ -166,24 +181,37 @@ const Normal = (() => {
         });
         status.textContent = catalog.local.length+" local · "+catalog.remote.length+" remote aliases";
       } catch (err) {
-        status.textContent = err.message;
+        catalog = null;
+        select.innerHTML = opt("", "Images unavailable");
+        list.replaceChildren();
+        retry.classList.remove("hidden");
+        status.textContent = err.name === "TimeoutError" ? "Loading images timed out. Check the node connection." : err.message;
       } finally {
         running=false;
         download.textContent="Download";
         box.querySelectorAll("button,input,select").forEach(x=>x.disabled=false);
+        filter.disabled = select.disabled = !catalog;
         select.onchange();
       }
     }
     box.querySelector("#refreshImages").onclick=()=>run("refresh");
     download.onclick=()=>run("download",{image:select.value});
-    run("list");
+    retry.onclick = () => run("list");
+    return () => run("list");
   }
   async function details(c, n) {
-    c.innerHTML = `<div class="page-head" style="flex-wrap:wrap;gap:12px;overflow-wrap:anywhere"><div style="min-width:0"><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions" style="flex-wrap:wrap;max-width:100%">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" style="display:none" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel" id="normalStats">Connecting…</section><section class="panel" id="imageManager" hidden></section>`;
+    c.innerHTML = `<div class="page-head" style="flex-wrap:wrap;gap:12px;overflow-wrap:anywhere"><div style="min-width:0"><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions" style="flex-wrap:wrap;max-width:100%">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" style="display:none" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel" id="normalStats">Connecting…</section><dialog class="modal modal-deploy" id="imageManager" aria-labelledby="imageTitle" style="color:var(--text);margin:auto;overscroll-behavior:contain"></dialog>`;
     const manager = $("#imageManager");
-    $("#showImages").onclick = () => {
-      manager.hidden = !manager.hidden;
-      if (!manager.hidden && !manager.childElementCount) imageManager(manager,n.id);
+    const openImages = $("#showImages");
+    openImages.setAttribute("aria-haspopup", "dialog");
+    openImages.setAttribute("aria-controls", manager.id);
+    // Keep one controller per node so reopening during a download rejoins it.
+    let loadImages;
+    openImages.onclick = () => {
+      loadImages ??= imageManager(manager,n.id);
+      manager.showModal();
+      manager.scrollTop = 0;
+      loadImages();
     };
     const toggle = $("#modeToggle"), badge = $("#nodeMode"), createLink = $("#newContainer");
     let maintenance, changing=false, version=0;
