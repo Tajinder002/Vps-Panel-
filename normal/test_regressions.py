@@ -23,6 +23,21 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(agent.discover(), {"images:debian/12"})
             self.assertEqual(agent.discover(), set())
 
+    def test_local_only_without_alias_cache(self):
+        fp = "a"*64
+        item = dict(type="container",architecture="amd64",fingerprint=fp,
+                    aliases=[{"name":"alpm-cache-"+"c"*32}], properties={"os":"Debian","release":"12"})
+        vm = dict(item,type="virtual-machine",fingerprint="b"*64)
+        with tempfile.TemporaryDirectory() as directory, chdir(directory), \
+                patch.object(agent, "fingerprints", {}), \
+                patch.object(agent.platform, "machine", return_value="x86_64"), \
+                patch.object(agent, "read", side_effect=[[],[],[item,vm,dict(item,aliases=[],fingerprint="d"*64)],[item],[]]):
+            alias = "local:Debian/12/" + fp[:12]
+            self.assertEqual(agent.discover(), {alias})
+            self.assertEqual(agent.image_source(alias), "local:"+fp)
+            with self.assertRaisesRegex(ValueError, "Local image missing"):
+                agent.image_source(alias)
+
     def test_restore_keeps_current_plan(self):
         current = dict(config={"limits.memory":"2GiB"}, devices={"root":{"size":"20GiB"}})
         old = dict(config={"limits.memory":"1GiB", "user.alpm.image":"ubuntu:24.04",

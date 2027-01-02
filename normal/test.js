@@ -198,6 +198,7 @@ async function main() {
   const preview = "/admin/servers/normal/images?memory=1024&disk=5&cores=2";
   assert.deepEqual((await request(preview)).images,["images:debian/12","images:large"]);
   assert.deepEqual((await request(preview+"&nodeId=1")).images,[]);
+  assert.deepEqual((await request(preview+"&nodeId=1")).catalog,["images:debian/12","images:small"]);
   assert.match((await request(preview+"&nodeId=1")).reason,/CPU cores/);
   assert.deepEqual((await request(preview.replace("cores=2","cores=1")+"&nodeId=1")).images,
     ["images:debian/12","images:small"]);

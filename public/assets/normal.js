@@ -346,10 +346,11 @@ const Normal = (() => {
             <div class="form-grid">
             ${choice("nodeId","Normal Node",opt(0,"Automatic placement") + d.nodes.map(n=>opt(n.id,n.name + (n.maintenance ? " · maintenance" : n.online ? "" : " · offline"),n.id===sel)).join(""))}
             ${choice("image","Operating system","")}
+            <p id="osAvailability" role="status" style="grid-column:1/-1;margin:0;overflow-wrap:anywhere" hidden></p>
             ${field("name","Hostname","","text",'placeholder="web-01" minlength="2" maxlength="63" pattern="[a-zA-Z][a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9]"')}
             ${choice("userId","Panel owner",options(d.users))}
             </div>
-            <p id="osAvailability" role="status"></p>
+
           </section>
           <section>${heading("02","Compute & storage")}
             <div class="deploy-presets" aria-label="Resource presets">
@@ -403,12 +404,14 @@ const Normal = (() => {
       save.classList.toggle("ghost",!templateOnly.checked);
       schedule();
     };
+    let blocked = false;
     let version = 0, timer, submitting = false, preferred = spec.image || "";
     image.onchange = () => { preferred = image.value; buttons(); };
     function buttons() {
+      status.hidden = !status.textContent;
       refresh();
       syncPresets();
-      create.disabled = templateOnly.checked || submitting || !image.value || image.disabled;
+      create.disabled = blocked || templateOnly.checked || submitting || !image.value || image.disabled;
       save.disabled = submitting || !image.value || image.disabled;
     }
     function schedule(delay = 0) {
@@ -429,11 +432,13 @@ const Normal = (() => {
         for (const key of ["nodeId","cores","memory","disk"])
           params.set(key, f.elements[key].value);
         try {
-          const {images,reason} = await api("/admin/servers/normal/images?" + params);
+          const {images:eligible,catalog,reason} = await api("/admin/servers/normal/images?" + params);
+          const images = catalog || eligible;
           if (ticket !== version || submitting) return;
+          blocked = !eligible.length;
           const current = [...image.options].slice(1).map(x=>x.value);
           if (image.disabled || JSON.stringify(current)!==JSON.stringify(images)) {
-            image.innerHTML = opt("", images.length ? "Select an OS" : "No available OS") +
+            image.innerHTML = opt("", images.length ? "Select an OS" : (reason || "No compatible OS images")) +
               images.map(x=>opt(x,x,x===preferred)).join("");
           }
           image.disabled = !images.length;
@@ -454,7 +459,7 @@ const Normal = (() => {
       f.elements[key].oninput = () => schedule(300);
     schedule();
     bind(f, async (b, button) => {
-      if (submitting || !image.value || image.disabled || (templateOnly.checked && button !== save)) return;
+      if (submitting || !image.value || image.disabled || ((blocked || templateOnly.checked) && button !== save)) return;
       if (button === save) {
         for (const key of ["name","cores","memory","disk","swap","rate"])
           if (!f.elements[key].reportValidity()) return;

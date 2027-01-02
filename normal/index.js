@@ -288,10 +288,11 @@ module.exports = function ({
             w.snapshot = {
               host: { ...clean(m.host), pool:String(m.host.pool || ""), node: "lxd", status: "online" },
               items,
+              imageStatus: String(m.imageStatus || "").slice(0,240),
               images: m.images.filter(
                 (i) =>
                   typeof i === "string" &&
-                  /^(images|ubuntu):[a-zA-Z0-9._/-]+$/.test(i),
+                  /^(images|ubuntu|local):[a-zA-Z0-9._/-]+$/.test(i),
               ),
             };
             for (const x of items) {
@@ -570,7 +571,7 @@ module.exports = function ({
         if (n.maintenance && !b.saveTemplate) return {n,error:"Maintenance mode. New deployments paused"};
         const agent = active(n.id);
         if (!agent) return {n,error:"Offline"};
-        if (!agent.images.length) return {n,error:"No compatible images reported"};
+        if (!agent.images.length) return {n,error:agent.imageStatus || "No compatible images reported. Refresh OS images in node details or update the agent."};
         if (image !== undefined && !agent.images.includes(image))
           return {n,error:"Selected OS unavailable"};
         return {n,images:agent.images,...(b.saveTemplate===true ? {score:0} : capacity(n,d))};
@@ -580,8 +581,11 @@ module.exports = function ({
     const b = {...r.query,saveTemplate:r.query.template==="1"};
     const choices = deploymentChoices(b,limits(b));
     const images = [...new Set(choices.filter(x=>!x.error).flatMap(x=>x.images))].sort();
+    // Show the catalog even if the requested capacity cannot be allocated.
+    // Only images in the eligible list may be deployed.
+    const catalog = images.length ? images : [...new Set(choices.flatMap(x=>x.images || []))].sort();
     s.set("Cache-Control","no-store").json({
-      images,
+      images, catalog,
       reason: images.length ? "" : choices.map(x=>x.n.name+": "+x.error).join(" | ") || "No enabled Normal Node"
     });
   }));

@@ -8,6 +8,7 @@ import psutil
 from websockets.legacy.client import connect
 
 images = set()
+image_status = 'Checking LXD image catalogs…'
 fingerprints = {}
 refresh_lock = asyncio.Lock()
 current_items = []
@@ -43,7 +44,7 @@ def managed(n):
 
 
 def discover():
-    global fingerprints
+    global fingerprints, image_status
     index = {}
     result = set()
     # Keep the alias map across agent restarts, but offer fallback images
@@ -58,17 +59,27 @@ def discover():
         except (OSError, ValueError):
             pass
     failed = set()
-    arch = platform.machine()
+    def native(item):
+        names = {"amd64": "x86_64", "arm64": "aarch64"}
+        arch = item.get("architecture")
+        host = platform.machine()
+        return (item.get("type") == "container" and
+                names.get(arch, arch) == names.get(host, host))
+
+    qualified = {}
     for remote in ("images", "ubuntu"):
         try:
             for image in read("image", "list", remote + ":"):
-                if image.get("type") != "container" or image["architecture"] != arch:
+                if not native(image):
                     continue
                 for a in image.get("aliases") or []:
                     name = a["name"]
                     if re.fullmatch(r"[a-zA-Z0-9._/-]+", name) and not re.search(
-                        r"desktop|cloud|arm64|amd64", name
+                        r"desktop|cloud", name
                     ):
+                        if re.search(r"amd64|arm64", name):
+                            qualified[remote + ":" + name] = image.get("fingerprint") or ""
+                            continue
                         key = remote + ":" + name
                         result.add(key)
                         fp = image.get("fingerprint", "")
@@ -77,18 +88,46 @@ def discover():
         except Exception as e:
             failed.add(remote)
             print(remote, str(e))
-    if failed:
+    if not result:
+        for alias, fp in qualified.items():
+            if re.fullmatch("[0-9a-f]{64}", fp):
+                result.add(alias)
+                index[alias] = fp
+    local_error = False
+    if failed or not result:
         try:
-            local = {i.get("fingerprint") for i in read("image", "list", "local:")
-                     if i.get("type") == "container" and i.get("architecture") == arch}
+            local = {i["fingerprint"]: i for i in read("image", "list", "local:")
+                     if native(i) and re.fullmatch("[0-9a-f]{64}", i.get("fingerprint") or "")}
         except Exception as exc:
             print("Local image check failed", exc)
-            local = set()
+            local_error = True
+            local = {}
         for alias, fp in prior.items():
             if (alias.partition(":")[0] in failed and isinstance(fp, str)
                     and re.fullmatch("[0-9a-f]{64}", fp) and fp in local):
                 result.add(alias)
                 index.setdefault(alias, fp)
+        # A fresh agent may have no alias cache even though LXD already
+        # holds usable images. Resolve local choices by fingerprint only.
+        if not result:
+            for fp, item in local.items():
+                # Never publish arbitrary private host images to VPS owners.
+                if not any(re.fullmatch("alpm-cache-[a-f0-9]{32}", a.get("name",""))
+                           for a in item.get("aliases") or []):
+                    continue
+                props = item.get("properties") or {}
+                label = "/".join(str(props[k]) for k in ("os","release") if props.get(k))
+                label = re.sub(r"[^a-zA-Z0-9._/-]", "-", label).strip("/") or "container"
+                alias = "local:" + label[:72] + "/" + fp[:12]
+                result.add(alias)
+                index[alias] = fp
+    image_status = ""
+    if not result:
+        image_status = ("Cannot reach LXD remotes " + ", ".join(sorted(failed)) +
+                        ". Check node DNS and outbound HTTPS." if failed else
+                        "No compatible LXD container images for " + platform.machine() + ".")
+        if local_error:
+            image_status += " Could not read local images."
     # Retain failed remotes on disk for future retries. Only offer
     # aliases verified above against the local storage pool.
     saved_index = {k: v for k, v in prior.items() if k.partition(":")[0] in failed}
@@ -227,7 +266,7 @@ def sample():
             )
         )
     current_items[:] = items
-    return dict(items=items, host=host, images=sorted(images))
+    return dict(items=items, host=host, images=sorted(images), imageStatus=image_status)
 
 
 def configure(n, d):
@@ -293,6 +332,8 @@ def image_source(alias):
     fp = fingerprints.get(alias)
     if fp and any(item["fingerprint"] == fp for item in read("image", "list", "local:")):
         return "local:" + fp
+    if alias.startswith("local:"):
+        raise ValueError("Local image missing. Refresh the catalog.")
     return alias
 
 
@@ -558,7 +599,12 @@ async def refresh_images():
 
 async def refresh():
     while True:
-        await refresh_images()
+        try:
+            await refresh_images()
+        except Exception as exc:
+            print("Image discovery failed, retrying:", exc)
+            await asyncio.sleep(60)
+            continue
         await asyncio.sleep(300 if images else 60)
 
 
