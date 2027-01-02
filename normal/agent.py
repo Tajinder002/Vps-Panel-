@@ -89,14 +89,18 @@ def discover():
                     and re.fullmatch("[0-9a-f]{64}", fp) and fp in local):
                 result.add(alias)
                 index.setdefault(alias, fp)
-    if not failed and index:
+    # Retain failed remotes on disk for future retries. Only offer
+    # aliases verified above against the local storage pool.
+    saved_index = {k: v for k, v in prior.items() if k.partition(":")[0] in failed}
+    saved_index.update(index)
+    if saved_index != prior:
         try:
             tmp = cache.with_suffix(".tmp")
-            tmp.write_text(json.dumps(index))
+            tmp.write_text(json.dumps(saved_index))
             tmp.replace(cache)
         except OSError as exc:
             print("Image alias cache unavailable", exc)
-    fingerprints = index
+    fingerprints = saved_index
     return result
 
 
@@ -179,7 +183,7 @@ def sample():
         hostTotal=disk.total,
         hostFree=disk.free,
         pool=pool,
-        protocol=3,
+        protocol=4,
         netin=net.bytes_recv,
         netout=net.bytes_sent,
         uptime=time.time() - psutil.boot_time(),
@@ -250,6 +254,8 @@ def configure(n, d):
             "limits.memory.swap": "true" if d["swap"] else "false",
         }
     )
+    if d.get("image"):
+        c["user.alpm.image"] = d["image"]
     # An unset key restores LXD's last state. True would also start
     # containers that the owner deliberately stopped.
     if d.get("startup", "restore") == "restore":
@@ -360,20 +366,38 @@ def operation(op, d, progress=lambda stage: None):
             raise ValueError("Invalid snapshot name")
         label = "panel-" + d["label"]
         if op == "snapshot":
+            lxc("config", "set", n, "user.alpm.image", d["image"])
             lxc("snapshot", n, label, timeout=300)
         else:
             if read("list", n)[0]["status"] != "Stopped":
                 raise ValueError("Stop the guest before restoring")
+            current = read("config", "show", n)
             recovery = "recovery-" + uuid.uuid4().hex
             lxc("snapshot", n, recovery, timeout=300)
             try:
                 lxc("restore", n, label, timeout=300)
+                restored = read("config", "show", n)
+                image = restored["config"].get("user.alpm.image", "local:unknown")
+                # Keep the current resource plan and port mappings, but
+                # preserve the restored filesystem's LXD image metadata.
+                restored["devices"] = current["devices"]
+                for key in ("boot.autostart", "limits.cpu", "limits.memory",
+                            "limits.memory.swap", "raw.lxc", "user.memory", "user.disk"):
+                    restored["config"].pop(key, None)
+                    if key in current["config"]:
+                        restored["config"][key] = current["config"][key]
+                lxc("config", "edit", n, stdin=json.dumps(restored))
             except Exception as exc:
-                raise RuntimeError(f"Restore failed. Recovery snapshot {n}/{recovery} retained. {exc}") from exc
+                try:
+                    lxc("restore", n, recovery, timeout=300)
+                except Exception as rollback:
+                    raise RuntimeError(f"Recovery needed: {n}/{recovery}. {rollback}") from exc
+                raise RuntimeError(f"Restore failed. Rolled back to {n}/{recovery}. {exc}") from exc
             try:
                 lxc("delete", n + "/" + recovery, timeout=300)
             except Exception as exc:
                 print("Recovery snapshot retained", recovery, exc)
+            return {"image": image}
     elif op == "password":
         if read("list", n)[0]["status"] != "Running":
             raise ValueError("Start the VPS before changing its password.")

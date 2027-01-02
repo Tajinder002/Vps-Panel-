@@ -57,7 +57,7 @@ const Normal = (() => {
     ]
       .slice(0, caps ? 3 : 5)
       .map(([k, l, x]) =>
-        field(k, l, v[k] ?? (caps ? 0 : x), "number", "min=0"),
+        field(k, l, v[k] ?? (caps ? 0 : x), "number", "min=" + (caps ? 0 : ({cores:1,memory:128,disk:1}[k] || 0))),
       )
       .join("")}</div>`;
   function bind(form, fn) {
@@ -179,7 +179,7 @@ const Normal = (() => {
     run("list");
   }
   async function details(c, n) {
-    c.innerHTML = `<div class="page-head"><div><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel" id="normalStats">Connecting…</section><section class="panel" id="imageManager" hidden></section>`;
+    c.innerHTML = `<div class="page-head" style="flex-wrap:wrap;gap:12px;overflow-wrap:anywhere"><div style="min-width:0"><h1>${esc(n.name)}</h1><p>Normal Node · LXD · ${esc(n.location || "Location unset")}</p></div><div class="actions" style="flex-wrap:wrap;max-width:100%">${btn("Edit", "normalEdit")}${btn("New installation command", "normalKey")}${btn("Host terminal", "normalShell")}${btn("OS images","showImages")}<a id="newContainer" style="display:none" class="btn primary" href="/admin/create-vps?normal=${n.id}">Create VPS</a></div></div><section class="panel"><div class="actions"><strong id="nodeMode">Checking maintenance status…</strong><button id="modeToggle" class="btn ghost" disabled>Maintenance</button></div><p>Maintenance pauses new deployments. Existing VPSs and operations continue.</p></section><section class="panel" id="normalStats">Connecting…</section><section class="panel" id="imageManager" hidden></section>`;
     const manager = $("#imageManager");
     $("#showImages").onclick = () => {
       manager.hidden = !manager.hidden;
@@ -291,7 +291,7 @@ const Normal = (() => {
     const templateOnly = f.querySelector("#templateOnly");
     templateOnly.onchange = () => schedule();
     let version = 0, timer, submitting = false, preferred = spec.image || "";
-    image.onchange = () => { preferred = image.value; };
+    image.onchange = () => { preferred = image.value; buttons(); };
     function buttons() {
       create.disabled = templateOnly.checked || submitting || !image.value || image.disabled;
       save.disabled = submitting || !image.value || image.disabled;
@@ -361,9 +361,14 @@ const Normal = (() => {
     const box = $("#normalManage");
     if (!box) return;
     if (reinstall) {
-      box.innerHTML = `<form class="panel" id="nReinstall"><h3>Reinstall Linux</h3><p>This permanently erases container data. Back up important files first.</p>${choice("image", "Image", images.map((x) => opt(x, x, x === d.image)).join(""))}${pwd()}${submit("Erase and reinstall")}</form>`;
+      if (!images.length) {
+        box.innerHTML = '<section class="panel"><h3>Reinstall Linux</h3><p role="status">No OS images available. Check node connectivity and refresh the OS image manager.</p></section>';
+        return;
+      }
+      const prompt = images.includes(d.image) ? "" : opt("", "Current OS unavailable · choose a replacement");
+      box.innerHTML = `<form class="panel" id="nReinstall"><h3>Reinstall Linux</h3><p>This permanently erases container data. Back up important files first.</p>${choice("image", "Image", prompt + images.map((x) => opt(x, x, x === d.image)).join(""))}${pwd()}${submit("Erase and reinstall")}</form>`;
       bind($("#nReinstall"), async (b, button) => {
-        if (confirm("Erase all container files and reinstall?")) {
+        if (confirm("Erase all container files and install " + b.image + "?")) {
           await tracked(url + "reinstall", b, button);
           location.reload();
         }

@@ -529,7 +529,12 @@ module.exports = function ({
     const used = all("SELECT lxd FROM servers WHERE node_id=? AND id!=? AND lxd IS NOT NULL",n.id,omit||0)
       .map(x=>JSON.parse(x.lxd));
     const caps = JSON.parse(n.caps);
-    const old = omit ? JSON.parse(get("SELECT lxd FROM servers WHERE id=?",omit).lxd) : {};
+    const row = omit && get("SELECT vmid,lxd FROM servers WHERE id=?",omit);
+    const old = row ? JSON.parse(row.lxd) : {};
+    const guest = row && active(n.id).items.find(x => x.vmid === row.vmid);
+    // Only credit memory actually occupied by this running guest.
+    old.memory = guest?.status === "running"
+      ? Math.min(old.memory, (guest.mem || 0) / 2**20) : 0;
     const errors = [];
     let score = 1;
     for (const [key,label,total,free] of [
@@ -795,7 +800,20 @@ module.exports = function ({
     async botSnapshot(s,op,label){
       check(["snapshot","restore"].includes(op)&&/^[A-Za-z][A-Za-z0-9-]{0,29}$/.test(label));
       check(node(s.node_id)?.enabled&&!pending(s.node_id)&&active(s.node_id));
-      return call(s.node_id,op,{vmid:s.vmid,label});
+      check(active(s.node_id).host.protocol >= 4, "Update the node agent before using snapshots",409);
+      return lock(s.node_id, async () => {
+        const row = get("SELECT lxd FROM servers WHERE id=? AND node_id=? AND vmid=?",s.id,s.node_id,s.vmid);
+        check(row?.lxd, "VPS unavailable",409);
+        const spec = JSON.parse(row.lxd);
+        const result = await call(s.node_id,op,{vmid:s.vmid,label,image:spec.image});
+        if (op === "restore") {
+          const image = result?.image || "local:unknown";
+          spec.image = image;
+          run("UPDATE servers SET lxd=?,os_label=?,os_type=? WHERE id=?",
+            JSON.stringify(spec),image,image.split(":")[1].split("/")[0],s.id);
+        }
+        return "OK";
+      });
     },
     async request(n, method, path) {
       const a = active(n.id);
